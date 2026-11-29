@@ -1,0 +1,169 @@
+"""In-memory storage and query logic for users and notes. No FastAPI here: pure Python.
+
+Values passed in are assumed to be already validated (that's schemas.py's job).
+"""
+
+import threading
+import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+
+Clock = Callable[[], datetime]
+IdFactory = Callable[[], uuid.UUID]
+
+
+def utc_now() -> datetime:
+    """The current UTC time, truncated to whole seconds (the contract's timestamp format)."""
+    return datetime.now(UTC).replace(microsecond=0)
+
+
+@dataclass(frozen=True)
+class User:
+    id: uuid.UUID  # secret: only ever shown in the POST /users response
+    username: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class Note:
+    id: uuid.UUID
+    author: str  # the author's username (never their secret id)
+    title: str
+    body: str
+    tags: tuple[str, ...]  # a tuple, so a stored Note can't be changed from outside
+    created_at: datetime
+    updated_at: datetime
+
+
+class UsernameTakenError(Exception):
+    """A user with this username (compared case-insensitively) already exists."""
+
+
+class UserStore:
+    def __init__(self, clock: Clock = utc_now, new_id: IdFactory = uuid.uuid7) -> None:
+        self._clock = clock
+        self._new_id = new_id
+        self._users: dict[uuid.UUID, User] = {}
+        self._lock = threading.Lock()  # routes run in a thread pool: guard the dict
+
+    def create(self, username: str) -> User:
+        username = username.lower()
+        with self._lock:
+            # check-and-insert under ONE lock, so two requests can't both take the same name
+            if any(u.username == username for u in self._users.values()):
+                raise UsernameTakenError(username)
+            user = User(id=self._new_id(), username=username, created_at=self._clock())
+            self._users[user.id] = user
+        return user
+
+    def get(self, user_id: uuid.UUID) -> User | None:
+        with self._lock:
+            return self._users.get(user_id)
+
+
+class NoteStore:
+    def __init__(self, clock: Clock = utc_now, new_id: IdFactory = uuid.uuid7) -> None:
+        self._clock = clock
+        self._new_id = new_id
+        self._notes: dict[uuid.UUID, Note] = {}
+        self._lock = threading.Lock()
+
+    def create(
+        self, *, author: str, title: str, body: str, tags: Iterable[str]
+    ) -> Note:
+        now = self._clock()
+        note = Note(
+            id=self._new_id(),
+            author=author,
+            title=title,
+            body=body,
+            tags=tuple(tags),
+            created_at=now,
+            updated_at=now,
+        )
+        with self._lock:
+            self._notes[note.id] = note
+        return note
+
+    def get(self, note_id: uuid.UUID) -> Note | None:
+        with self._lock:
+            return self._notes.get(note_id)
+
+    def update(
+        self,
+        note_id: uuid.UUID,
+        *,
+        title: str | None = None,
+        body: str | None = None,
+        tags: Iterable[str] | None = None,
+    ) -> Note:
+        """Apply only the fields that were given (None = "not sent").
+
+        updated_at changes only if at least one value actually changed.
+        Raises KeyError if the note doesn't exist.
+        """
+        with self._lock:
+            note = self._notes[note_id]
+            changes: dict[str, object] = {}
+            if title is not None and title != note.title:
+                changes["title"] = title
+            if body is not None and body != note.body:
+                changes["body"] = body
+            if tags is not None and tuple(tags) != note.tags:
+                changes["tags"] = tuple(tags)
+            if not changes:
+                return note
+            # replace() builds a NEW frozen Note with some fields changed
+            updated = replace(note, **changes, updated_at=self._clock())  # type: ignore[arg-type]
+            self._notes[note_id] = updated
+            return updated
+
+    def delete(self, note_id: uuid.UUID) -> bool:
+        """Remove the note; return False if it didn't exist."""
+        with self._lock:
+            return self._notes.pop(note_id, None) is not None
+
+    def list(
+        self,
+        *,
+        q: str | None = None,
+        tags: Iterable[str] = (),
+        author: str | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple[list[Note], int]:
+        """Filter, sort and paginate. Returns (this page of notes, total number of matches).
+
+        - author: exact username, case-insensitive
+        - q: substring of title OR body, case-insensitive
+        - tags: keep notes with AT LEAST ONE of them; most matching tags first
+        - order: newest first (created_at, then id, both descending)
+        """
+        with self._lock:
+            notes = list(self._notes.values())  # a snapshot; filter outside the lock
+
+        if author is not None:
+            wanted_author = author.lower()
+            notes = [n for n in notes if n.author == wanted_author]
+
+        if q is not None:
+            needle = q.lower()
+            notes = [
+                n
+                for n in notes
+                if needle in n.title.lower() or needle in n.body.lower()
+            ]
+
+        wanted_tags = {
+            t.lower() for t in tags
+        }  # a set: duplicates in the query are ignored
+        if wanted_tags:
+            scored = [(len(wanted_tags.intersection(n.tags)), n) for n in notes]
+            scored = [(count, n) for count, n in scored if count > 0]
+            scored.sort(key=lambda p: (p[0], p[1].created_at, p[1].id), reverse=True)
+            notes = [n for _, n in scored]
+        else:
+            notes.sort(key=lambda n: (n.created_at, n.id), reverse=True)
+
+        return notes[offset : offset + limit], len(notes)
