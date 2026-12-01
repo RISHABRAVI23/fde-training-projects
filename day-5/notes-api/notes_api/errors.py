@@ -1,0 +1,85 @@
+"""One error shape for every failure: {"error": {"code", "message", "details"}} (CONTRACT.md section 3)."""
+
+from collections.abc import Mapping
+from typing import Any
+
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+class APIError(Exception):
+    """Raise this anywhere in the app to send a contract-shaped error response."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+def error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    details: list[dict[str, str]] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
+    body = {"error": {"code": code, "message": message, "details": details or []}}
+    return JSONResponse(status_code=status_code, content=body, headers=headers)
+
+
+def _field_name(loc: tuple[Any, ...]) -> str:
+    """("body", "tags", 2) -> "tags.2";  ("query", "limit") -> "limit";  ("body",) -> "body"."""
+    parts = (
+        loc[1:]
+        if len(loc) > 1 and loc[0] in {"body", "query", "path", "header"}
+        else loc
+    )
+    return ".".join(str(p) for p in parts)
+
+
+def _problem(error: Mapping[str, Any]) -> str:
+    return "required" if error["type"] == "missing" else str(error["msg"])
+
+
+# ---------- handlers (registered on the app in main.py) ----------
+
+
+async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, APIError)
+    return error_response(exc.status_code, exc.code, exc.message)
+
+
+async def handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RequestValidationError)
+    errors = list(exc.errors())
+    in_body = all(e["loc"] and e["loc"][0] == "body" for e in errors)
+    details = [
+        {"field": _field_name(tuple(e["loc"])), "problem": _problem(e)} for e in errors
+    ]
+    message = "Request body is invalid." if in_body else "Request is invalid."
+    return error_response(422, "validation_error", message, details)
+
+
+async def handle_http_error(request: Request, exc: Exception) -> JSONResponse:
+    """Starlette's own errors: unknown path (404) and wrong method (405)."""
+    assert isinstance(exc, StarletteHTTPException)
+    if exc.status_code == 404:
+        code, message = "not_found", f"No route for {request.url.path}"
+    elif exc.status_code == 405:
+        code, message = (
+            "method_not_allowed",
+            f"{request.method} is not allowed on {request.url.path}",
+        )
+    else:
+        code, message = "http_error", str(exc.detail)
+    # keep headers such as "Allow: GET, POST" that Starlette adds to a 405
+    return error_response(exc.status_code, code, message, headers=exc.headers)
+
+
+async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    """Any bug -> 500 with no internal details. Starlette still re-raises the exception
+    after this response is sent, so the full traceback reaches the server log: nothing is hidden."""
+    return error_response(500, "internal_error", "Internal server error.")

@@ -1,0 +1,73 @@
+# Notes API (PostgreSQL)
+
+The Day 4 Notes API, built to [CONTRACT.md](CONTRACT.md), now storing its data in **PostgreSQL**
+with **SQLAlchemy 2** and **Alembic** migrations. The contract is unchanged: all of Day 4's API tests
+pass against Postgres without modification.
+
+## One-time setup
+1. Start Postgres (from `day-5`): `docker compose up -d`, then wait for `docker compose ps` to show `healthy`.
+   It listens on **127.0.0.1:15432** (5432 is reserved by Windows on this machine).
+2. Create the databases (once):
+   ```
+   docker compose exec db psql -U app -d shop -c "CREATE DATABASE notes;" -c "CREATE DATABASE notes_test;"
+   ```
+3. Create the tables, from this folder, with the repo's `.venv` active:
+   ```
+   alembic upgrade head
+   DATABASE_URL=postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes_test alembic upgrade head
+   ```
+
+## Run
+```
+uvicorn notes_api.main:app --reload
+SQL_ECHO=1 uvicorn notes_api.main:app --reload     # also print every SQL statement
+```
+- Database: `DATABASE_URL` (default `postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes`).
+- Interactive docs: http://127.0.0.1:8000/docs. Data now **survives restarts**.
+
+## Try it
+```
+curl.exe -s -X POST http://127.0.0.1:8000/users -H "Content-Type: application/json" -d "{\"username\": \"rishab\"}"
+curl.exe -s -X POST http://127.0.0.1:8000/notes -H "Content-Type: application/json" -H "X-User-Id: <id from above>" -d "{\"title\": \"Buy milk\", \"tags\": [\"home\"]}"
+curl.exe -s "http://127.0.0.1:8000/notes?tag=home"
+```
+
+## Test
+```
+python -m pytest -q
+```
+Needs Postgres running. Tests use the **`notes_test`** database (override with `TEST_DATABASE_URL`)
+and empty every table before each test; they never touch `notes`.
+
+## Migrations
+| Command | Does |
+|---|---|
+| `alembic upgrade head` | apply every migration not yet applied |
+| `alembic downgrade -1` / `base` | undo the last one / all of them |
+| `alembic current` | which migration the database is at |
+| `alembic revision --autogenerate -m "..."` | **draft** a migration from model changes: always read and fix it before applying |
+| `alembic upgrade head --sql` | print the SQL instead of running it |
+
+## Layout
+| File | Role |
+|---|---|
+| `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, junction `note_tags`) |
+| `notes_api/store_pg.py` | the Postgres stores: same methods as the in-memory ones, eager loading, ILIKE escaping, upserted tags |
+| `notes_api/store.py` | the `User`/`Note` dataclasses, the `UserRepo`/`NoteRepo` Protocols, the original in-memory stores |
+| `notes_api/deps.py` | one session per request, the stores, `current_user` (401), validated body (after auth) |
+| `notes_api/main.py`, `schemas.py`, `errors.py` | the routes, the 413/415 middleware, Pydantic models, the error shape |
+| `migrations/` | Alembic: `env.py` reads `DATABASE_URL`; `versions/` holds the migrations |
+| `tests/test_query_count.py` | the **N+1 guard**: listing must take the same number of queries for 5 or 20 notes |
+
+## The N+1 check
+With default (lazy) loading, `GET /notes` ran **14 queries for 5 notes and 45 for 20**:
+one `note_tags` query per note, one `tags` query per distinct tag and one `users` query per author.
+`PgNoteStore` now eager-loads (`joinedload(author)`, `selectinload(tag_links).joinedload(tag)`):
+**3 queries** whatever the page size: the page (joined with users), the `count`, and all tag links + tags.
+
+## Known limitations
+- Timestamps and uuid7 ids are made in Python, not the database: several app servers would need synced clocks.
+- `total` costs a second `COUNT` query on every list call (expensive at millions of rows).
+- Tags that no note uses any more are never deleted.
+- Tests empty the tables (TRUNCATE) before each test: simple, but slower than rolling back a transaction per test.
+- A chunked request without `Content-Length` still reaches the 413 check only after auth (from Day 4).

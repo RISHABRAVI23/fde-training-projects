@@ -1,0 +1,272 @@
+"""PostgreSQL-backed stores with the SAME interface as store.py's in-memory UserStore / NoteStore.
+
+Routes only see these methods, so swapping storage needed (almost) no route changes:
+that is Day 4's dependency injection paying off.
+
+Each write method COMMITS its own transaction, so a 2xx response means the data is saved.
+Values passed in are assumed to be validated already (schemas.py).
+"""
+
+import builtins
+import uuid
+from collections.abc import Iterable, Sequence
+
+from sqlalchemy import ColumnElement, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from notes_api.db import NoteRow, NoteTagRow, TagRow, UserRow
+from notes_api.store import (
+    Clock,
+    IdFactory,
+    Note,
+    User,
+    UsernameTakenError,
+    utc_now,
+)
+
+USERNAME_UNIQUE = "users_username_key"  # the constraint name from the migration
+
+# EAGER LOADING: say up front which related rows we'll read, so SQLAlchemy fetches them in
+# batches instead of one query per note (lazy loading = the N+1 problem).
+# - joinedload(author): many-to-one, so a JOIN in the main query adds no extra rows.
+# - selectinload(tag_links): one extra query "WHERE note_id IN (all ids on this page)";
+#   a JOIN here would repeat each note once per tag and break LIMIT.
+# - .joinedload(tag): each link's tag JOINed into that same extra query.
+EAGER = (
+    joinedload(NoteRow.author),
+    selectinload(NoteRow.tag_links).joinedload(NoteTagRow.tag),
+)
+
+
+class PgUserStore:
+    def __init__(
+        self, session: Session, clock: Clock = utc_now, new_id: IdFactory = uuid.uuid7
+    ) -> None:
+        self._session = session
+        self._clock = clock
+        self._new_id = new_id
+
+    def create(self, username: str) -> User:
+        row = UserRow(
+            id=self._new_id(), username=username.lower(), created_at=self._clock()
+        )
+        self._session.add(row)
+        try:
+            # No lock and no "check first": the UNIQUE constraint decides, atomically,
+            # even with many app servers. A duplicate makes the INSERT fail with SQLSTATE 23505.
+            self._session.commit()
+        except IntegrityError as e:
+            self._session.rollback()
+            # psycopg puts the violated constraint's name in e.orig.diag
+            diag = getattr(e.orig, "diag", None)
+            if diag is not None and diag.constraint_name == USERNAME_UNIQUE:
+                raise UsernameTakenError(username) from None
+            raise  # any other integrity error is a real bug: don't hide it
+        return _user(row)
+
+    def get(self, user_id: uuid.UUID) -> User | None:
+        row = self._session.get(UserRow, user_id)
+        return None if row is None else _user(row)
+
+
+class PgNoteStore:
+    def __init__(
+        self, session: Session, clock: Clock = utc_now, new_id: IdFactory = uuid.uuid7
+    ) -> None:
+        self._session = session
+        self._clock = clock
+        self._new_id = new_id
+
+    # ---------- writes ----------
+
+    def create(
+        self, *, author: str, title: str, body: str, tags: Iterable[str]
+    ) -> Note:
+        author_id = self._session.scalar(
+            select(UserRow.id).where(UserRow.username == author)
+        )
+        if author_id is None:
+            raise KeyError(f"unknown author {author!r}")
+        now = self._clock()
+        row = NoteRow(
+            id=self._new_id(),
+            author_id=author_id,
+            title=title,
+            body=body,
+            created_at=now,
+            updated_at=now,
+        )
+        self._session.add(row)
+        row.tag_links = self._links_for(list(tags))
+        self._session.commit()
+        return _note(row)
+
+    def get(self, note_id: uuid.UUID) -> Note | None:
+        # Eager too: otherwise a note with 10 tags costs 1 + 1 + 1 + 10 queries.
+        row = self._session.get(NoteRow, note_id, options=EAGER)
+        return None if row is None else _note(row)
+
+    def update(
+        self,
+        note_id: uuid.UUID,
+        *,
+        title: str | None = None,
+        body: str | None = None,
+        tags: Iterable[str] | None = None,
+    ) -> Note:
+        """Apply only the fields that were given (None = "not sent").
+
+        updated_at changes only if at least one value actually changed.
+        Raises KeyError if the note doesn't exist (e.g. deleted a moment ago by another request).
+        """
+        # FOR UPDATE locks the row until commit: a concurrent PATCH or DELETE waits instead of racing.
+        row = self._session.scalar(
+            select(NoteRow).where(NoteRow.id == note_id).with_for_update()
+        )
+        if row is None:
+            raise KeyError(note_id)
+        changed = False
+        if title is not None and title != row.title:
+            row.title, changed = title, True
+        if body is not None and body != row.body:
+            row.body, changed = body, True
+        if tags is not None:
+            new_tags = list(tags)
+            if new_tags != _tag_names(row):
+                # Bulk-delete the old links first. Letting the ORM swap the collection would
+                # INSERT the new links before DELETING the old ones, and hit the
+                # (note_id, tag_id) / (note_id, position) unique constraints.
+                self._session.execute(
+                    delete(NoteTagRow).where(NoteTagRow.note_id == note_id)
+                )
+                self._session.expire(row, ["tag_links"])
+                row.tag_links = self._links_for(new_tags)
+                changed = True
+        if changed:
+            row.updated_at = self._clock()
+        self._session.commit()
+        return _note(row)
+
+    def delete(self, note_id: uuid.UUID) -> bool:
+        """Remove the note (its tag links go with it: ON DELETE CASCADE). False if it didn't exist."""
+        result = self._session.execute(delete(NoteRow).where(NoteRow.id == note_id))
+        self._session.commit()
+        deleted: int = result.rowcount  # type: ignore[attr-defined]  # DELETE results have a rowcount
+        return deleted > 0
+
+    # ---------- reads ----------
+
+    def list(
+        self,
+        *,
+        q: str | None = None,
+        tags: Iterable[str] = (),
+        author: str | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple[list[Note], int]:
+        """Filter, sort and paginate in SQL. Returns (this page of notes, total number of matches).
+
+        - author: exact username, case-insensitive
+        - q: substring of title OR body, case-insensitive (ILIKE, with %, _ and \\ escaped)
+        - tags: notes with AT LEAST ONE of them, most matching tags first
+        - then newest first (created_at, then id, both descending)
+        """
+        conditions: builtins.list[ColumnElement[bool]] = []
+        if author is not None:
+            conditions.append(
+                NoteRow.author_id.in_(
+                    select(UserRow.id).where(UserRow.username == author.lower())
+                )
+            )
+        if q is not None:
+            pattern = f"%{_escape_like(q)}%"
+            conditions.append(
+                or_(
+                    NoteRow.title.ilike(pattern, escape="\\"),
+                    NoteRow.body.ilike(pattern, escape="\\"),
+                )
+            )
+
+        page_stmt = select(NoteRow).where(*conditions)
+        count_stmt = select(func.count()).select_from(NoteRow).where(*conditions)
+
+        wanted = sorted({t.lower() for t in tags})
+        if wanted:
+            # One row per note that has at least one wanted tag, with how many it has.
+            matches = (
+                select(NoteTagRow.note_id, func.count().label("matches"))
+                .join(TagRow, TagRow.id == NoteTagRow.tag_id)
+                .where(TagRow.name.in_(wanted))
+                .group_by(NoteTagRow.note_id)
+                .subquery()
+            )
+            page_stmt = page_stmt.join(
+                matches, matches.c.note_id == NoteRow.id
+            ).order_by(matches.c.matches.desc())
+            count_stmt = count_stmt.join(matches, matches.c.note_id == NoteRow.id)
+
+        # EAGER: without it, this is N+1 (see tests/test_query_count.py)
+        page_stmt = (
+            page_stmt.options(*EAGER)
+            .order_by(NoteRow.created_at.desc(), NoteRow.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        rows = self._session.scalars(page_stmt).all()
+        total = self._session.scalar(count_stmt) or 0
+        return [_note(r) for r in rows], total
+
+    # ---------- helpers ----------
+
+    # builtins.list: inside this class, plain `list` now means the list() METHOD above.
+    def _links_for(self, names: Sequence[str]) -> builtins.list[NoteTagRow]:
+        """Link rows for these tag names, creating any tags that don't exist yet."""
+        if not names:
+            return []
+        # Upsert: concurrent requests adding the same new tag can't fail on the UNIQUE(name) constraint.
+        self._session.execute(
+            insert(TagRow)
+            .values([{"name": n} for n in names])
+            .on_conflict_do_nothing(index_elements=["name"])
+        )
+        # Load whole TagRow objects (not just ids), so link.tag is already set and
+        # reading the names back afterwards needs no extra query per tag.
+        by_name = {
+            t.name: t
+            for t in self._session.scalars(select(TagRow).where(TagRow.name.in_(names)))
+        }
+        return [
+            NoteTagRow(tag=by_name[name], position=i) for i, name in enumerate(names)
+        ]
+
+
+# ---------- converting rows to the app's dataclasses ----------
+
+
+def _user(row: UserRow) -> User:
+    return User(id=row.id, username=row.username, created_at=row.created_at)
+
+
+def _tag_names(row: NoteRow) -> list[str]:
+    # touching row.tag_links (and link.tag) LOADS them if they aren't loaded yet
+    return [link.tag.name for link in row.tag_links]
+
+
+def _note(row: NoteRow) -> Note:
+    return Note(
+        id=row.id,
+        author=row.author.username,  # touching row.author loads the user if needed
+        title=row.title,
+        body=row.body,
+        tags=tuple(_tag_names(row)),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _escape_like(text: str) -> str:
+    """Make %, _ and \\ in user input literal characters for LIKE (not wildcards)."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

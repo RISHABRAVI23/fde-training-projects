@@ -1,0 +1,18 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_dev_password   # local practice only; never a real password
+      POSTGRES_DB: shop
+    ports:
+      - "127.0.0.1:15432:5432"   # only reachable from this PC, not from your network
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d shop"]
+      interval: 5s
+      retries: 5
+
+volumes:
+  pgdata:

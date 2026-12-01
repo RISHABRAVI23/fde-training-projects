@@ -1,0 +1,147 @@
+"""Database layer: the engine, sessions and the ORM table definitions (SQLAlchemy 2.0 style).
+
+The ORM classes end in "Row" to keep them apart from store.py's User / Note dataclasses,
+which are what the rest of the app works with.
+"""
+
+import os
+import uuid
+from datetime import datetime
+from typing import Any, ClassVar
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Engine,
+    ForeignKey,
+    Identity,
+    Index,
+    MetaData,
+    SmallInteger,
+    Text,
+    UniqueConstraint,
+    create_engine,
+)
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    mapped_column,
+    relationship,
+    sessionmaker,
+)
+
+DEFAULT_DATABASE_URL = "postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes"
+
+
+def database_url() -> str:
+    """DATABASE_URL from the environment, or the local Docker database."""
+    return os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)
+
+
+def make_engine(url: str | None = None, *, echo: bool | None = None) -> Engine:
+    """Create an engine (it owns a connection pool). SQL_ECHO=1 logs every SQL statement."""
+    if echo is None:
+        echo = os.environ.get("SQL_ECHO") == "1"
+    return create_engine(url or database_url(), echo=echo)
+
+
+def make_session_factory(engine: Engine) -> sessionmaker:  # type: ignore[type-arg]
+    # expire_on_commit=False: objects stay readable after commit (we convert them to dataclasses anyway)
+    return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+# Predictable constraint names, so Alembic migrations and error messages name them clearly.
+NAMING_CONVENTION = {
+    "ix": "%(table_name)s_%(column_0_N_name)s_idx",
+    "uq": "%(table_name)s_%(column_0_N_name)s_key",
+    "ck": "%(table_name)s_%(constraint_name)s",
+    "fk": "%(table_name)s_%(column_0_name)s_fkey",
+    "pk": "%(table_name)s_pkey",
+}
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+    # TEXT and TIMESTAMPTZ for every str / datetime column. ClassVar: shared by the class, not per instance.
+    type_annotation_map: ClassVar[dict[Any, Any]] = {
+        str: Text,
+        datetime: DateTime(timezone=True),
+    }
+
+
+class UserRow(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("username ~ '^[a-z0-9_]{3,20}$'", name="username_format"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(unique=True)  # stored lowercase (schemas.py)
+    created_at: Mapped[datetime]
+
+
+class TagRow(Base):
+    __tablename__ = "tags"
+    __table_args__ = (
+        # the contract: tags are stored lowercase, 1-30 characters
+        CheckConstraint(
+            "name = lower(name) AND length(name) BETWEEN 1 AND 30", name="name_format"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+
+
+class NoteTagRow(Base):
+    """Junction table: one row = "this note has this tag", at this position in its list."""
+
+    __tablename__ = "note_tags"
+    __table_args__ = (
+        # the PK starts with note_id; this index serves "notes with tag X"
+        Index(None, "tag_id"),
+        # one tag per position in a note's list
+        UniqueConstraint("note_id", "position"),
+        CheckConstraint("position >= 0", name="position_non_negative"),
+    )
+
+    note_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True
+    )
+    tag_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("tags.id", ondelete="RESTRICT"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(SmallInteger)  # keeps the client's tag order
+
+    tag: Mapped[TagRow] = relationship()
+
+
+class NoteRow(Base):
+    __tablename__ = "notes"
+    __table_args__ = (
+        CheckConstraint("length(title) BETWEEN 1 AND 75", name="title_length"),
+        CheckConstraint("length(body) <= 300", name="body_length"),
+        # the default sort, newest first (Postgres scans this index backwards)
+        Index("notes_created_at_id_idx", "created_at", "id"),
+        # the author filter: Postgres doesn't index foreign keys by itself
+        Index(None, "author_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    author_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    title: Mapped[str]
+    body: Mapped[str] = mapped_column(server_default="")
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
+
+    # Default loading is LAZY: touching note.author or note.tag_links runs a query
+    # at that moment. That's what makes N+1 possible (see store_pg.list).
+    author: Mapped[UserRow] = relationship()
+    tag_links: Mapped[list[NoteTagRow]] = relationship(
+        order_by=NoteTagRow.position,
+        cascade="all, delete-orphan",  # removing a link from the list deletes its row
+        passive_deletes=True,  # let ON DELETE CASCADE in the database remove links
+    )
