@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]   # lets tests "import shortener" from this folder
+testpaths = ["tests"]
+
+# Our own packages, so ruff sorts imports the same way whether it runs here or from the repo root
+[tool.ruff.lint.isort]
+known-first-party = ["shortener", "tests"]

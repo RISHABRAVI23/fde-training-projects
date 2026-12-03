@@ -229,7 +229,7 @@ ORDER BY revenue DESC;
 
 **20.** All of **user 5**'s orders, numbered 1, 2, 3, ... in date order (`ROW_NUMBER`), with each order's total.
 ```sql
-SELECT ROW_NUMBER() OVER (ORDER BY o.created_at, o.id) AS order_no, o.id AS order_id, o.created_at, o.total_paise / 100.0 AS total_rupees
+SELECT ROW_NUMBER() OVER (ORDER BY o.created_at, o.id) AS order_no, o.id AS order_id, o.created_at, o.total_paise/100.0 AS total_rupees
 FROM orders o
 WHERE o.user_id = 5
 ORDER BY order_no;

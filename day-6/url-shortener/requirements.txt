@@ -1,0 +1,8 @@
+# What the api container needs (pinned to the versions tested in the repo's .venv).
+# Tests also need pytest and httpx, which the repo-root requirements.txt already has.
+fastapi==0.165.0
+uvicorn==0.54.0
+SQLAlchemy==2.1.9
+alembic==1.20.1
+psycopg[binary]==3.3.9
+pydantic==2.14.4

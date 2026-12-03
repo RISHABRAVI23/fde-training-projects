@@ -1,0 +1,8 @@
+# Keep the build context small; only requirements.txt, alembic.ini, migrations/ and shortener/ are copied.
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+tests
+initdb
+*.md

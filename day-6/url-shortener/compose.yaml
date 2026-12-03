@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_dev_password   # local practice only; never a real password
+      POSTGRES_DB: shortener
+    ports:
+      - "127.0.0.1:15433:5432"   # 15432 is Day 5's database; only reachable from this PC
+    volumes:
+      - pgdata:/var/lib/postgresql
+      # scripts here run once, the first time the (empty) volume is initialised
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d shortener"]
+      interval: 5s
+      retries: 5
+
+  api:
+    build: .
+    environment:
+      # inside compose, the database is reached by its service name `db` on its own port 5432
+      DATABASE_URL: postgresql+psycopg://app:app_dev_password@db:5432/shortener
+      BASE_URL: http://localhost:8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy   # wait until Postgres accepts connections, not just "started"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      retries: 3
+
+volumes:
+  pgdata:
