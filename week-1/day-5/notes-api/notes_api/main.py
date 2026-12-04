@@ -1,22 +1,12 @@
-"""The FastAPI app: middleware, error handlers and routes. Run with:  uvicorn notes_api.main:app --reload"""
+"""The FastAPI app: middleware, error handlers and routers. Run with:  uvicorn notes_api.main:app --reload"""
 
-import uuid
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from notes_api.deps import (
-    MAX_BODY_BYTES,
-    authed_body_of,
-    body_of,
-    current_user,
-    get_note_service,
-    get_user_store,
-)
+from notes_api.deps import MAX_BODY_BYTES
 from notes_api.errors import (
     APIError,
     error_response,
@@ -27,16 +17,8 @@ from notes_api.errors import (
     handle_unexpected_error,
     handle_validation_error,
 )
-from notes_api.schemas import (
-    NoteCreate,
-    NoteList,
-    NoteOut,
-    NoteUpdate,
-    UserCreate,
-    UserOut,
-)
-from notes_api.services import NotAuthorError, NoteNotFoundError, NoteService
-from notes_api.store import Note, User, UsernameTakenError, UserRepo
+from notes_api.routers import notes, users
+from notes_api.services import NotAuthorError, NoteNotFoundError
 
 app = FastAPI(title="Notes API", version="1")
 
@@ -77,121 +59,7 @@ async def request_checks(
     return await call_next(request)
 
 
-def _json_body_docs(model: type[BaseModel]) -> dict[str, Any]:
-    """Bodies are read by a dependency, so tell the /docs page about them explicitly."""
-    return {
-        "requestBody": {
-            "required": True,
-            "content": {"application/json": {"schema": model.model_json_schema()}},
-        }
-    }
+# ---------- routes ----------
 
-
-# ---------- users ----------
-
-Users = Annotated[UserRepo, Depends(get_user_store)]
-
-
-@app.post(
-    "/users",
-    status_code=201,
-    response_model=UserOut,
-    openapi_extra=_json_body_docs(UserCreate),
-)
-def create_user(
-    payload: Annotated[UserCreate, Depends(body_of(UserCreate))], users: Users
-) -> UserOut:
-    try:
-        user = users.create(payload.username)
-    except UsernameTakenError:
-        raise APIError(
-            409,
-            "username_taken",
-            f"The username {payload.username!r} is already taken.",
-        ) from None
-    return UserOut(id=user.id, username=user.username, created_at=user.created_at)
-
-
-# ---------- notes ----------
-
-Notes = Annotated[NoteService, Depends(get_note_service)]
-CurrentUser = Annotated[User, Depends(current_user)]
-
-
-def _out(note: Note) -> NoteOut:
-    return NoteOut(
-        id=note.id,
-        author=note.author,
-        title=note.title,
-        body=note.body,
-        tags=list(note.tags),
-        created_at=note.created_at,
-        updated_at=note.updated_at,
-    )
-
-
-@app.post(
-    "/notes",
-    status_code=201,
-    response_model=NoteOut,
-    openapi_extra=_json_body_docs(NoteCreate),
-)
-def create_note(
-    user: CurrentUser,
-    payload: Annotated[NoteCreate, Depends(authed_body_of(NoteCreate))],
-    notes: Notes,
-    response: Response,
-) -> NoteOut:
-    note = notes.create(user, title=payload.title, body=payload.body, tags=payload.tags)
-    response.headers["Location"] = f"/notes/{note.id}"
-    return _out(note)
-
-
-@app.get("/notes", response_model=NoteList)
-def list_notes(
-    notes: Notes,
-    offset: Annotated[int, Query(ge=0)] = 0,
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    q: str | None = None,
-    tag: Annotated[list[str] | None, Query()] = None,  # repeatable: ?tag=a&tag=b
-    author: str | None = None,
-) -> NoteList:
-    page, total = notes.list(
-        q=q, tags=tag or [], author=author, offset=offset, limit=limit
-    )
-    return NoteList(
-        items=[_out(n) for n in page], offset=offset, limit=limit, total=total
-    )
-
-
-@app.get("/notes/{note_id}", response_model=NoteOut)
-def get_note(note_id: uuid.UUID, notes: Notes) -> NoteOut:
-    return _out(notes.get(note_id))
-
-
-@app.patch(
-    "/notes/{note_id}",
-    response_model=NoteOut,
-    openapi_extra=_json_body_docs(NoteUpdate),
-)
-def update_note(
-    note_id: uuid.UUID,
-    user: CurrentUser,
-    payload: Annotated[NoteUpdate, Depends(authed_body_of(NoteUpdate))],
-    notes: Notes,
-) -> NoteOut:
-    sent = payload.model_fields_set  # only the fields the client actually sent
-    updated = notes.update(
-        note_id,
-        user,
-        title=payload.title if "title" in sent else None,
-        body=payload.body if "body" in sent else None,
-        tags=payload.tags if "tags" in sent else None,
-    )
-    return _out(updated)
-
-
-@app.delete("/notes/{note_id}", status_code=204)
-def delete_note(note_id: uuid.UUID, user: CurrentUser, notes: Notes) -> Response:
-    notes.delete(note_id, user)
-    return Response(status_code=204)
+app.include_router(users.router)
+app.include_router(notes.router)

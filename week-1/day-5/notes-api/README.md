@@ -55,7 +55,9 @@ and empty every table before each test; they never touch `notes`.
 | `notes_api/store_pg.py` | the Postgres stores: same methods as the in-memory ones, eager loading, ILIKE escaping, upserted tags |
 | `notes_api/store.py` | the `User`/`Note` dataclasses, the `UserRepo`/`NoteRepo` Protocols, the original in-memory stores |
 | `notes_api/deps.py` | one session per request, the stores, `current_user` (401), validated body (after auth) |
-| `notes_api/main.py`, `schemas.py`, `errors.py` | the routes, the 413/415 middleware, Pydantic models, the error shape |
+| `notes_api/routers/` | the HTTP routes, one router per resource (`users.py`, `notes.py`) |
+| `notes_api/services.py` | the rules about notes (not found, only the author may edit); no HTTP, no SQLAlchemy |
+| `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |
 | `migrations/` | Alembic: `env.py` reads `DATABASE_URL`; `versions/` holds the migrations |
 | `tests/test_query_count.py` | the **N+1 guard**: listing must take the same number of queries for 5 or 20 notes |
 
