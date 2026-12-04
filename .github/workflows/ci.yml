@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: week-1/day-5/notes-api        # path to notes-api from the repo root
+
+    services:
+      postgres:
+        image: postgres:18           # match your local Postgres version
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app_dev_password
+          POSTGRES_DB: notes_test
+        ports:
+          - 15432:5432                    # host port : container port
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes_test              # used by Alembic
+      TEST_DATABASE_URL: postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes_test          # used by pytest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Lint
+        working-directory: .
+        run: ruff check week-1/day-5/notes-api
+
+      - name: Format check
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: ruff format --check week-1/day-5/notes-api
+
+      - name: Type check
+        if: ${{ !cancelled() }}
+        run: mypy --strict notes_api tests
+
+      - name: Migrate and test
+        if: ${{ !cancelled() }}
+        run: |
+          alembic upgrade head
+          python -m pytest -q
