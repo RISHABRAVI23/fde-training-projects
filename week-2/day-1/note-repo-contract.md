@@ -142,7 +142,8 @@ Now covered by `tests/test_note_repo_contract.py`.
   because it read the generator twice. This broke the contract; now fixed in `store.py`.
 - From reading the code: an unknown author in `create` is accepted in memory and
   raises `KeyError` in Postgres (outside the contract: precondition).
-- From reading the code: duplicate tags are kept in memory and should fail in
-  Postgres on the `note_tags` primary key (outside the contract: precondition).
+- Duplicate tags are kept in memory (from reading the code) and fail in Postgres
+  with an `IntegrityError` (confirmed by `test_integration_pg.py`). Outside the
+  contract: precondition.
 - Unverified: case-insensitive `q` uses Python `lower()` in memory and `ILIKE` in Postgres;
   they may disagree on some non-English letters.
