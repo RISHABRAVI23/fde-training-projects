@@ -14,7 +14,7 @@ from notes_api.deps import (
     authed_body_of,
     body_of,
     current_user,
-    get_note_store,
+    get_note_service,
     get_user_store,
 )
 from notes_api.errors import (
@@ -22,6 +22,8 @@ from notes_api.errors import (
     error_response,
     handle_api_error,
     handle_http_error,
+    handle_not_author,
+    handle_note_not_found,
     handle_unexpected_error,
     handle_validation_error,
 )
@@ -33,11 +35,14 @@ from notes_api.schemas import (
     UserCreate,
     UserOut,
 )
-from notes_api.store import Note, NoteRepo, User, UsernameTakenError, UserRepo
+from notes_api.services import NotAuthorError, NoteNotFoundError, NoteService
+from notes_api.store import Note, User, UsernameTakenError, UserRepo
 
 app = FastAPI(title="Notes API", version="1")
 
 app.add_exception_handler(APIError, handle_api_error)
+app.add_exception_handler(NoteNotFoundError, handle_note_not_found)
+app.add_exception_handler(NotAuthorError, handle_not_author)
 app.add_exception_handler(RequestValidationError, handle_validation_error)
 app.add_exception_handler(StarletteHTTPException, handle_http_error)
 app.add_exception_handler(Exception, handle_unexpected_error)
@@ -109,7 +114,7 @@ def create_user(
 
 # ---------- notes ----------
 
-Notes = Annotated[NoteRepo, Depends(get_note_store)]
+Notes = Annotated[NoteService, Depends(get_note_service)]
 CurrentUser = Annotated[User, Depends(current_user)]
 
 
@@ -125,18 +130,6 @@ def _out(note: Note) -> NoteOut:
     )
 
 
-def _find(notes: NoteRepo, note_id: uuid.UUID) -> Note:
-    note = notes.get(note_id)
-    if note is None:
-        raise APIError(404, "note_not_found", f"Note {note_id} does not exist.")
-    return note
-
-
-def _check_author(note: Note, user: User) -> None:
-    if note.author != user.username:
-        raise APIError(403, "not_author", "Only the author can edit this note.")
-
-
 @app.post(
     "/notes",
     status_code=201,
@@ -149,9 +142,7 @@ def create_note(
     notes: Notes,
     response: Response,
 ) -> NoteOut:
-    note = notes.create(
-        author=user.username, title=payload.title, body=payload.body, tags=payload.tags
-    )
+    note = notes.create(user, title=payload.title, body=payload.body, tags=payload.tags)
     response.headers["Location"] = f"/notes/{note.id}"
     return _out(note)
 
@@ -175,7 +166,7 @@ def list_notes(
 
 @app.get("/notes/{note_id}", response_model=NoteOut)
 def get_note(note_id: uuid.UUID, notes: Notes) -> NoteOut:
-    return _out(_find(notes, note_id))
+    return _out(notes.get(note_id))
 
 
 @app.patch(
@@ -189,25 +180,18 @@ def update_note(
     payload: Annotated[NoteUpdate, Depends(authed_body_of(NoteUpdate))],
     notes: Notes,
 ) -> NoteOut:
-    _check_author(_find(notes, note_id), user)  # 404 first, then 403
     sent = payload.model_fields_set  # only the fields the client actually sent
-    try:
-        updated = notes.update(
-            note_id,
-            title=payload.title if "title" in sent else None,
-            body=payload.body if "body" in sent else None,
-            tags=payload.tags if "tags" in sent else None,
-        )
-    except KeyError:
-        # deleted by another request between _find() and the locked update: still a 404, not a 500
-        raise APIError(
-            404, "note_not_found", f"Note {note_id} does not exist."
-        ) from None
+    updated = notes.update(
+        note_id,
+        user,
+        title=payload.title if "title" in sent else None,
+        body=payload.body if "body" in sent else None,
+        tags=payload.tags if "tags" in sent else None,
+    )
     return _out(updated)
 
 
 @app.delete("/notes/{note_id}", status_code=204)
 def delete_note(note_id: uuid.UUID, user: CurrentUser, notes: Notes) -> Response:
-    _check_author(_find(notes, note_id), user)
-    notes.delete(note_id)
+    notes.delete(note_id, user)
     return Response(status_code=204)

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
+from notes_api.services import NoteService
 from notes_api.store import NoteRepo, User, UserRepo
 from notes_api.store_pg import PgNoteStore, PgUserStore
 
@@ -49,6 +50,12 @@ def get_user_store(session: Annotated[Session, Depends(get_session)]) -> UserRep
 
 def get_note_store(session: Annotated[Session, Depends(get_session)]) -> NoteRepo:
     return PgNoteStore(session)
+
+
+def get_note_service(
+    notes: Annotated[NoteRepo, Depends(get_note_store)],
+) -> NoteService:
+    return NoteService(notes)
 
 
 # ---------- identity ----------
