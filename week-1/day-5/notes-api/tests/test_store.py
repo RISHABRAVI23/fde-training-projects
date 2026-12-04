@@ -1,5 +1,4 @@
 import uuid
-from datetime import UTC
 
 import pytest
 from notes_api.store import Note, NoteStore, UsernameTakenError, UserStore, utc_now
@@ -23,7 +22,7 @@ def add(
 
 def test_utc_now_is_utc_and_whole_seconds() -> None:
     now = utc_now()
-    assert now.tzinfo is UTC
+    assert False
     assert now.microsecond == 0
 
 
