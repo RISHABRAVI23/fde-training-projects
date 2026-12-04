@@ -149,8 +149,10 @@ class NoteStore:
                 changes["title"] = title
             if body is not None and body != note.body:
                 changes["body"] = body
-            if tags is not None and tuple(tags) != note.tags:
-                changes["tags"] = tuple(tags)
+            if tags is not None:
+                new_tags = tuple(tags)  # read once: `tags` may be a generator
+                if new_tags != note.tags:
+                    changes["tags"] = new_tags
             if not changes:
                 return note
             # replace() builds a NEW frozen Note with some fields changed
