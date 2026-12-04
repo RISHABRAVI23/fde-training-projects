@@ -8,6 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from notes_api.services import NoteNotFoundError
+
 
 class APIError(Exception):
     """Raise this anywhere in the app to send a contract-shaped error response."""
@@ -50,6 +52,15 @@ def _problem(error: Mapping[str, Any]) -> str:
 async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, APIError)
     return error_response(exc.status_code, exc.code, exc.message)
+
+
+async def handle_note_not_found(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, NoteNotFoundError)
+    return error_response(404, "note_not_found", f"Note {exc.note_id} does not exist.")
+
+
+async def handle_not_author(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(403, "not_author", "Only the author can edit this note.")
 
 
 async def handle_validation_error(request: Request, exc: Exception) -> JSONResponse:
