@@ -11,7 +11,13 @@ pass against Postgres without modification.
    ```
    docker compose exec db psql -U app -d shop -c "CREATE DATABASE notes;" -c "CREATE DATABASE notes_test;"
    ```
-3. Create the tables, from this folder, with the repo's `.venv` active:
+3. Point the app at the local database. **`DATABASE_URL` has no default** (a default would put a
+   password in the code), so set it in each new terminal (Git Bash):
+   ```
+   export DATABASE_URL=postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes
+   ```
+   That password is the local Docker one from `compose.yaml`: practice only, never a real password.
+4. Create the tables, from this folder, with the repo's `.venv` active:
    ```
    alembic upgrade head
    DATABASE_URL=postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes_test alembic upgrade head
@@ -19,7 +25,8 @@ pass against Postgres without modification.
 
 ## Run
 The app **refuses to start** without `JWT_SECRET` (the key that signs access tokens, at least 32
-characters). Nothing loads a `.env` file automatically, so set it in the terminal first:
+characters) or `DATABASE_URL` (setup step 3). Nothing loads a `.env` file automatically, so set
+them in the terminal first:
 ```
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # prints a new random secret
 export JWT_SECRET='<paste it here>'                             # Git Bash; lasts for this terminal only
@@ -27,8 +34,8 @@ uvicorn notes_api.main:app --reload
 SQL_ECHO=1 uvicorn notes_api.main:app --reload     # also print every SQL statement
 ```
 Changing `JWT_SECRET` logs everyone out: tokens signed with the old one stop working.
-Tests don't need it: they set their own test-only secret.
-- Database: `DATABASE_URL` (default `postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes`).
+Tests don't need either: they set their own test-only values.
+- Database: `DATABASE_URL`, required (setup step 3). `alembic` needs it too.
 - Interactive docs: http://127.0.0.1:8000/docs. Data now **survives restarts**.
 
 ## Try it
@@ -70,6 +77,17 @@ python -m pytest -q
 ```
 Needs Postgres running. Tests use the **`notes_test`** database (override with `TEST_DATABASE_URL`)
 and empty every table before each test; they never touch `notes`.
+
+## Secret scanning
+- **Before each commit:** the gitleaks pre-commit hook blocks a commit that contains a secret.
+- **On every pull request:** the CI `secrets` job scans the repo's **full** git history.
+- **By hand** (install once: `winget install Gitleaks.Gitleaks`), from the repo root:
+  ```
+  gitleaks git --redact -v .
+  ```
+  `--redact` hides the secret values in the output. If it finds a real secret, **rotate it first**
+  (make a new one, retire the old one): removing it from git doesn't un-leak it.
+Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 
 ## Migrations
 | Command | Does |

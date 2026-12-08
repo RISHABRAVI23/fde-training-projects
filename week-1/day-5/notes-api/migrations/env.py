@@ -1,8 +1,8 @@
 """Alembic's entry point: connects to the database and runs migrations.
 
-The database URL comes from DATABASE_URL (see notes_api.db.database_url), not from alembic.ini,
-so the same migrations run against `notes`, `notes_test` or any other database:
-    alembic upgrade head                                   # the default: notes
+The database URL comes from DATABASE_URL (required: see notes_api.db.database_url), not from
+alembic.ini, so the same migrations run against `notes`, `notes_test` or any other database:
+    alembic upgrade head                                   # whatever DATABASE_URL points at
     DATABASE_URL=postgresql+psycopg://.../notes_test alembic upgrade head
 """
 

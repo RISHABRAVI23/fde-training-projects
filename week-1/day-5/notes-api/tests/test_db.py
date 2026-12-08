@@ -1,9 +1,12 @@
 """The ORM models produce the intended tables, constraints and indexes in a real Postgres."""
 
-from notes_api.db import Base, make_engine
+import pytest
+from fastapi.testclient import TestClient
+from notes_api.db import Base, database_url, make_engine
+from notes_api.main import app
 from sqlalchemy import inspect
 
-from tests.helpers import TEST_DATABASE_URL
+from tests.helpers import TEST_DATABASE_URL, TEST_JWT_SECRET
 
 
 def test_models_create_the_expected_schema() -> None:
@@ -49,3 +52,22 @@ def test_models_create_the_expected_schema() -> None:
         finally:
             trans.rollback()
     engine.dispose()
+
+
+# ---------- DATABASE_URL is required (SECURITY_FINDINGS O3) ----------
+
+
+def test_database_url_has_no_built_in_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No fallback URL with a password in the code: a missing setting must fail loudly."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        database_url()
+
+
+def test_app_refuses_to_start_without_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="DATABASE_URL"), TestClient(app):
+        pass

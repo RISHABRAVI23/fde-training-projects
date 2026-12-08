@@ -83,6 +83,8 @@ def client(
     """The real app, talking to an EMPTY notes_test database through the Postgres stores."""
     # The app checks JWT_SECRET at startup; monkeypatch undoes this after the test.
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    # also checked at startup; the stores below use the test engine whatever it says
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
     empty_database(engine)
     factory = make_session_factory(engine)
     # ticking clocks: every write is 1 s later, so a changed updated_at is visible

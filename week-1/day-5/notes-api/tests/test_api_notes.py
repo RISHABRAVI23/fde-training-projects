@@ -11,7 +11,7 @@ from notes_api.main import app
 from notes_api.store import User
 
 from tests.conftest import make_user
-from tests.helpers import TEST_JWT_SECRET
+from tests.helpers import TEST_DATABASE_URL, TEST_JWT_SECRET
 
 JSON = {"Content-Type": "application/json"}
 
@@ -379,7 +379,9 @@ def test_put_is_405(client: TestClient) -> None:
 def test_unexpected_error_500_without_internal_details(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)  # this test builds its own client
+    # this test builds its own client, so it sets what the app checks at startup itself
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
 
     def broken_store() -> None:
         raise RuntimeError("secret internal detail")
