@@ -41,25 +41,29 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-def configure_audit_log() -> None:
-    """Make the admin audit lines (services.audit) actually appear.
+# The app's own INFO-level logs: admin actions, and (dev only) the "sent" emails.
+APP_LOGS = ("notes_api.audit", "notes_api.mail")
+
+
+def configure_app_logs() -> None:
+    """Make the app's INFO lines actually appear.
 
     Python's default level is WARNING and uvicorn only configures its own loggers, so
-    without this, audit.info(...) would be silently dropped when the app really runs.
+    without this, audit.info(...) and the dev reset links would be silently dropped.
     """
-    audit = logging.getLogger("notes_api.audit")
-    audit.setLevel(logging.INFO)
-    if (
-        not audit.handlers
-    ):  # importing twice (tests, --reload) must not double every line
-        handler = logging.StreamHandler()
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
-        )
-        audit.addHandler(handler)
+    for name in APP_LOGS:
+        log = logging.getLogger(name)
+        log.setLevel(logging.INFO)
+        # importing twice (tests, --reload) must not double every line
+        if not log.handlers:
+            handler = logging.StreamHandler()
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+            )
+            log.addHandler(handler)
 
 
-configure_audit_log()
+configure_app_logs()
 
 app = FastAPI(title="Notes API", version="1", lifespan=lifespan)
 
@@ -84,7 +88,7 @@ def _is_api_path(path: str) -> bool:
 async def request_checks(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
-    if request.method in {"POST", "PATCH"} and _is_api_path(request.url.path):
+    if request.method in {"POST", "PUT", "PATCH"} and _is_api_path(request.url.path):
         length = request.headers.get("content-length", "")
         if length.isdigit() and int(length) > MAX_BODY_BYTES:
             return error_response(

@@ -288,3 +288,16 @@ def test_shares_go_when_the_note_goes(
 def test_audit_log_is_enabled_when_the_app_runs() -> None:
     """Without main.configure_audit_log, Python's default WARNING level drops audit.info."""
     assert logging.getLogger("notes_api.audit").isEnabledFor(logging.INFO)
+
+
+def test_share_with_wrong_content_type_415(
+    client: TestClient, rishab: Headers, priya: Headers
+) -> None:
+    """Regression (found in phase 4): the 415 check covered POST and PATCH but not PUT."""
+    note_id = create(client, rishab)
+    response = client.put(
+        f"/notes/{note_id}/shares/priya",
+        content=b'{"role": "viewer"}',
+        headers={**rishab, "Content-Type": "text/plain"},
+    )
+    assert response.status_code == 415

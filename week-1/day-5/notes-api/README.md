@@ -42,6 +42,19 @@ curl -s "http://127.0.0.1:8000/notes?tag=home" -H "Authorization: Bearer $TOKEN"
 ```
 Every `/notes` route needs the token: notes are private to their owner and the users they're shared with.
 
+## Resetting a password (development)
+There is no email service yet, so `POST /auth/password-reset/request` writes the "email" to the
+server's terminal instead, as a `notes_api.mail` log line:
+```
+... INFO notes_api.mail to=rishab@example.com subject='Reset your password' link=http://127.0.0.1:8000/reset-password#token=<token>
+```
+Copy the token (after `#token=`) into `POST /auth/password-reset/confirm` with a `new_password`.
+Links point at `APP_BASE_URL` (default `http://127.0.0.1:8000`). Anyone who can read this log can
+reset passwords, so this is for development only.
+
+Failed logins are throttled **in memory** (5 per email / 20 per IP in 15 minutes): restarting the
+server clears the counts, which is handy if you lock yourself out while testing.
+
 ## Making an admin
 No API route can change a role (threat model row 12), so an admin is made in the database:
 ```
@@ -70,14 +83,16 @@ and empty every table before each test; they never touch `notes`.
 ## Layout
 | File | Role |
 |---|---|
-| `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, `note_tags`, `note_shares`, `refresh_tokens`) |
+| `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, `note_tags`, `note_shares`, `refresh_tokens`, `password_reset_tokens`) |
 | `notes_api/store_pg.py` | the Postgres stores: same methods as the in-memory ones, eager loading, ILIKE escaping, upserted tags |
 | `notes_api/store.py` | the `User`/`Note` dataclasses, the `UserRepo`/`NoteRepo` Protocols, the original in-memory stores |
 | `notes_api/deps.py` | one session per request, the stores, `current_user` (401), validated body (after auth) |
 | `notes_api/routers/` | the HTTP routes (`auth.py`, `notes.py` including the share routes) |
 | `notes_api/permissions.py` | who may read, edit, delete or share a note: pure functions, the table in CONTRACT.md |
 | `notes_api/services.py` | the rules about notes and accounts, including 404-vs-403 (D1); no HTTP, no SQLAlchemy |
-| `notes_api/security.py` | password hashing, access tokens (JWT), refresh-token helpers |
+| `notes_api/security.py` | password hashing, access tokens (JWT), random-token helpers (refresh, reset) |
+| `notes_api/throttle.py` | in-memory sliding-window rate limits for failed logins and reset requests |
+| `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |
 | `migrations/` | Alembic: `env.py` reads `DATABASE_URL`; `versions/` holds the migrations |
 | `tests/test_query_count.py` | the **N+1 guard**: listing must take the same number of queries for 5 or 20 notes |

@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from notes_api import permissions, security
+from notes_api.mailer import Mailer
 from notes_api.store import (
     Clock,
     EmailTakenError,
     Note,
     NoteRepo,
+    PasswordResetRepo,
     RefreshToken,
     RefreshTokenRepo,
     Share,
@@ -20,6 +22,7 @@ from notes_api.store import (
     User,
     UserRepo,
 )
+from notes_api.throttle import AuthThrottle
 
 # A separate logger, so admin actions can be routed or kept apart from ordinary logs.
 audit = logging.getLogger("notes_api.audit")
@@ -27,6 +30,10 @@ audit = logging.getLogger("notes_api.audit")
 
 class InvalidCredentialsError(Exception):
     """Unknown email OR wrong password. Deliberately one error, so callers can't tell which."""
+
+
+class InvalidResetTokenError(Exception):
+    """Unknown, expired or already-used reset token. One error for every reason."""
 
 
 class InvalidRefreshTokenError(Exception):
@@ -45,11 +52,17 @@ class AuthService:
         users: UserRepo,
         tokens: security.TokenCodec,
         refresh_tokens: RefreshTokenRepo,
+        reset_tokens: PasswordResetRepo,
+        throttle: AuthThrottle,
+        mailer: Mailer,
         clock: Clock = security.now,
     ) -> None:
         self._users = users
         self._tokens = tokens
         self._refresh_tokens = refresh_tokens
+        self._reset_tokens = reset_tokens
+        self._throttle = throttle
+        self._mailer = mailer
         self._clock = clock
 
     def register(self, *, email: str, username: str, password: str) -> None:
@@ -66,17 +79,23 @@ class AuthService:
         except EmailTakenError:
             pass  # same outcome as success from the outside; the existing account is untouched
 
-    def login(self, *, email: str, password: str) -> IssuedTokens:
+    def login(self, *, email: str, password: str, ip: str) -> IssuedTokens:
         """An access token and a refresh token that starts a NEW family (one login = one device).
 
+        TooManyAttemptsError when this email or IP failed too often recently (row 4): checked
+        FIRST, so a blocked attacker costs no password-hashing time.
         InvalidCredentialsError for an unknown email or a wrong password.
         """
+        self._throttle.check(email, ip)
         credentials = self._users.get_credentials(email)
         if credentials is None:
             security.spend_password_check_time(password)  # equal timing (row 5)
+            self._throttle.failed(email, ip)  # unknown emails count too (row 5)
             raise InvalidCredentialsError
         if not security.verify_password(credentials.password_hash, password):
+            self._throttle.failed(email, ip)
             raise InvalidCredentialsError
+        self._throttle.succeeded(email)
         user_id = credentials.user.id
         refresh, _ = self._add_refresh_token(user_id, uuid.uuid7(), self._clock())
         self._refresh_tokens.commit()
@@ -93,7 +112,7 @@ class AuthService:
         """
         now = self._clock()
         repo = self._refresh_tokens
-        token = repo.find_for_update(security.hash_refresh_token(refresh_token))
+        token = repo.find_for_update(security.hash_random_token(refresh_token))
         if token is None or token.revoked_at is not None or token.expires_at <= now:
             repo.commit()  # nothing changed; just release the row lock
             raise InvalidRefreshTokenError
@@ -128,7 +147,7 @@ class AuthService:
         if refresh_token is None:
             return
         repo = self._refresh_tokens
-        token = repo.find_for_update(security.hash_refresh_token(refresh_token))
+        token = repo.find_for_update(security.hash_random_token(refresh_token))
         if token is not None:
             repo.revoke_family(token.family_id, at=self._clock())
         repo.commit()
@@ -138,14 +157,54 @@ class AuthService:
         self._refresh_tokens.revoke_user(user.id, at=self._clock())
         self._refresh_tokens.commit()
 
+    # ---------- password reset (threat model rows 5, 9, 10; decision D6) ----------
+
+    def request_password_reset(self, email: str) -> None:
+        """Email a reset link if the account exists. Returns nothing either way: the caller
+        must answer the same whether or not the email has an account (row 5)."""
+        if not self._throttle.allow_reset_request(email):
+            return  # silently: a different answer would reveal the limit was hit
+        credentials = self._users.get_credentials(email)
+        if credentials is None:
+            return
+        token = security.new_random_token()
+        now = self._clock()
+        self._reset_tokens.add(
+            user_id=credentials.user.id,
+            token_hash=security.hash_random_token(token),
+            created_at=now,
+            expires_at=now + security.RESET_TOKEN_LIFETIME,
+        )
+        self._reset_tokens.commit()  # saved BEFORE it's sent: a sent link must work
+        self._mailer.send_password_reset(email, token)
+
+    def reset_password(self, token: str, new_password: str) -> None:
+        """Set a new password with a reset token. In ONE transaction (all or nothing):
+        - the new password hash is stored
+        - this token and every other unused reset token of the user are used up
+        - every refresh token of the user is revoked: all devices are logged out (D6)
+
+        InvalidResetTokenError for an unknown, expired or already-used token.
+        """
+        now = self._clock()
+        repo = self._reset_tokens
+        row = repo.find_for_update(security.hash_random_token(token))
+        if row is None or row.used_at is not None or row.expires_at <= now:
+            repo.commit()  # nothing changed; release the row lock
+            raise InvalidResetTokenError
+        self._users.set_password_hash(row.user_id, security.hash_password(new_password))
+        repo.use_all_for_user(row.user_id, at=now)
+        self._refresh_tokens.revoke_user(row.user_id, at=now)
+        repo.commit()  # one commit for all three: they share the request's session
+
     def _add_refresh_token(
         self, user_id: uuid.UUID, family_id: uuid.UUID, now: datetime
     ) -> tuple[str, RefreshToken]:
-        token = security.new_refresh_token()
+        token = security.new_random_token()
         row = self._refresh_tokens.add(
             user_id=user_id,
             family_id=family_id,
-            token_hash=security.hash_refresh_token(token),
+            token_hash=security.hash_random_token(token),
             created_at=now,
             expires_at=now + security.REFRESH_TOKEN_LIFETIME,
         )

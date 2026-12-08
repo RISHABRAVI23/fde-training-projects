@@ -53,7 +53,7 @@ Example note:
 
 | Endpoint | Needs an access token? |
 |---|---|
-| `POST /auth/register`, `POST /auth/login` | no |
+| `POST /auth/register`, `POST /auth/login`, `POST /auth/password-reset/...` | no |
 | `POST /auth/refresh`, `POST /auth/logout` | no (they use the refresh-token **cookie** instead) |
 | `POST /auth/logout-all` | yes |
 | every `/notes...` route | yes; what you may do depends on the table above |
@@ -167,8 +167,16 @@ So only a note's owner can learn from a share route whether a username exists.
 - Errors:
   - unknown email **or** wrong password → `401 invalid_credentials`, with **exactly the same body** in both cases
     (and similar timing: an unknown email still runs a password-hash check)
+  - too many failed logins → `429 too_many_attempts`, with a `Retry-After: <seconds>` header (see below)
   - missing field, unknown field, malformed JSON → `422 validation_error`
   - `413` / `415`, as for notes
+- **Throttling** (threat model row 4). Only *failed* logins count:
+  - **5 failures for one email** within any 15 minutes → further logins for that email get `429`, even
+    with the right password, until the oldest failure is 15 minutes old.
+  - **20 failures from one IP address** within any 15 minutes → `429` for every email from that address.
+  - Emails **without** an account are counted exactly the same, so `429` reveals nothing about accounts.
+  - A successful login clears that email's failures (not the IP's).
+  - The IP is the connection's address; `X-Forwarded-For` is ignored (anyone can send it).
 
 ### 2.8 Refresh the access token
 `POST /auth/refresh`
@@ -221,6 +229,30 @@ So only a note's owner can learn from a share route whether a username exists.
 - Success: `204 No Content`, also when the note wasn't shared with that user (nothing to remove).
 - Errors: `401`, `403 forbidden`, `404 note_not_found`, `404 user_not_found`.
 
+### 2.14 Request a password reset
+`POST /auth/password-reset/request`
+- No token needed. Request body: `{"email": "..."}`.
+- Success: **always** `202 Accepted` with
+  `{"message": "If an account has this email, a reset link has been sent to it."}`,
+  whether or not an account has that email (threat model row 5).
+- If it does, a link valid for **30 minutes** is "emailed". Until real email exists (Friday), the
+  email is written to the server log (`notes_api.mail`). The link is
+  `<APP_BASE_URL>/reset-password#token=<token>`: the token is after `#`, which browsers never send
+  to a server, so it doesn't leak through access logs or the `Referer` header.
+- At most **3 emails per address per hour**. Further requests still get the same `202`, but no email.
+- Errors: `422 validation_error` (bad email), `413` / `415`.
+
+### 2.15 Set a new password
+`POST /auth/password-reset/confirm`
+- No token needed. Request body: `{"token": "<from the link>", "new_password": "..."}`
+  (`new_password`: same rules as at register).
+- Success: `204 No Content`. In one step: the password is changed, this token **and every other unused
+  reset token** of the account stop working, and **every refresh token is revoked**: all devices are
+  logged out (decision D6). This device's refresh cookie is cleared too.
+- Errors:
+  - unknown, already used, or expired token → `400 invalid_reset_token` (the same for every reason)
+  - `422 validation_error` (e.g. a 7-character password; the token is **not** used up)
+
 ## 3. Errors
 
 Every error, including validation errors, has this shape:
@@ -231,6 +263,7 @@ Every error, including validation errors, has this shape:
 
 | Status | code | When |
 |---|---|---|
+| 400 | `invalid_reset_token` | `POST /auth/password-reset/confirm` with an unknown, used or expired token |
 | 401 | `unauthenticated` | a `/notes` request or `POST /auth/logout-all` without a valid access token |
 | 401 | `invalid_credentials` | `POST /auth/login` with an unknown email or a wrong password (same response for both) |
 | 401 | `invalid_refresh_token` | `POST /auth/refresh` without a usable refresh-token cookie (same response for every reason) |
@@ -239,11 +272,12 @@ Every error, including validation errors, has this shape:
 | 404 | `user_not_found` | sharing with a username that doesn't exist |
 | 404 | `not_found` | the path doesn't exist |
 | 405 | `method_not_allowed` | e.g. `PUT /notes/{id}` |
-| 413 | `payload_too_large` | request body over the size limit |
 | 409 | `username_taken` | `POST /auth/register` with a username that already exists |
-| 415 | `unsupported_media_type` | POST or PATCH with a Content-Type other than `application/json` |
+| 413 | `payload_too_large` | request body over the size limit |
+| 415 | `unsupported_media_type` | POST, PUT or PATCH with a Content-Type other than `application/json` |
 | 422 | `validation_error` | bad JSON, missing or invalid fields, unknown fields, bad query values |
 | 422 | `cannot_share_with_owner` | `PUT /notes/{id}/shares/{username}` naming the note's owner |
+| 429 | `too_many_attempts` | `POST /auth/login` after too many failed logins (has a `Retry-After` header) |
 | 500 | `internal_error` | an unhandled server error (no internal details leaked) |
 
 ## 4. Other rules
@@ -345,13 +379,21 @@ Had rishab **not** shared the note with priya, the same request would get `404 n
 ### Not supported (deliberately)
 - Renaming or deleting a user, or listing users. Authors therefore never change, and notes are never orphaned.
 
-### Known security limitations (phases 1 to 3)
+### Known security limitations (phases 1 to 4)
 - An access token can't be revoked: a stolen one works until it expires (at most 15 minutes),
   even after logout or logout-all.
 - A thief who uses a stolen refresh token within 30 seconds of the real client gets through (the grace window).
 - No absolute session limit: each refresh grants another 14 days, so an active user stays logged in indefinitely.
 - Used and revoked refresh-token rows are never deleted yet (a clean-up job comes with background jobs).
-- No login throttling yet (phase 4): passwords can be guessed at full speed, slowed only by Argon2id.
+- Login throttling lives in the server's memory: counts reset when it restarts, and each server process
+  counts on its own. A burst of parallel guesses can overshoot a limit by a few.
+- Anyone can **lock a user out** for 15 minutes by failing 5 logins with their email (the price of
+  per-email throttling; the usual fix is a CAPTCHA). A password reset doesn't lift the lock.
+- Reset links are written to the server log until real email exists: anyone who can read the log can
+  reset any password that is requested. Development only.
+- A reset request for a real email does a little more work (saving the token) than one for an unknown
+  email, so very careful timing could still tell them apart.
+- After a password reset, existing **access** tokens keep working until they expire (at most 15 minutes).
 - Emails are not verified (no email delivery yet). Two consequences:
   - **Registration still reveals which emails exist**, through the username: register
     `{victim@x, new_name}` (always 202), then `{other@y, new_name}`. A `409` means the first call created

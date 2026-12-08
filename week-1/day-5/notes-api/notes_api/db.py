@@ -207,3 +207,21 @@ class RefreshTokenRow(Base):
         ForeignKey("refresh_tokens.id", ondelete="SET NULL")
     )
     revoked_at: Mapped[datetime | None]
+
+
+class PasswordResetTokenRow(Base):
+    """One password-reset token. Like refresh tokens, only its SHA-256 hash is stored."""
+
+    __tablename__ = "password_reset_tokens"
+    __table_args__ = (
+        Index(None, "user_id"),
+    )  # "cancel this user's other reset tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    token_hash: Mapped[str] = mapped_column(unique=True)  # hex SHA-256
+    created_at: Mapped[datetime]
+    expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]  # set once: the token is single-use (D6)

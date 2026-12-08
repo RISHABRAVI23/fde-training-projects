@@ -64,17 +64,17 @@
 | 1 | Reads another user's note by changing the id in `GET /notes/{id}` (IDOR) | Logged-in user | Ownership / share check in the **service layer**, deny by default | User B `GET`s user A's unshared note → 404 (D1). **Tested, phase 3** (`test_api_sharing.py`) |
 | 2 | A viewer edits or deletes a shared note | Logged-in user | `can_edit` / `can_delete` in the service layer | Viewer `PATCH` → 403; editor `PATCH` → 200; editor `DELETE` → 403. **Tested, phase 3** |
 | 3 | A new route is added later without an auth check | Any | Auth is a dependency on the protected router, not per-route | Test walks **every** route in the app: each non-public route returns 401 with no token |
-| 4 | Guesses passwords (brute force, credential stuffing) | Anonymous | Argon2id (slow), throttling per account and per IP, length-based password policy | 6th failed login in a window → 429; a 7-character password at register → 422 |
-| 5 | Finds out which emails have accounts | Anonymous | Same response and similar timing for "no such email" and "wrong password"; same reset response either way; signup decision D7 | Login with unknown email vs wrong password → identical status and body; reset request for unknown email → same 202 |
-| 6 | Database leak exposes passwords and tokens | Insider | Argon2id hashes; refresh and reset tokens stored as SHA-256 hashes only | After register, the stored value starts `$argon2id$`; no raw refresh/reset token appears in any table |
+| 4 | Guesses passwords (brute force, credential stuffing) | Anonymous | Argon2id (slow), throttling per account and per IP, length-based password policy | 6th failed login in a window → 429; a 7-character password at register → 422. **Tested, phase 4** (`test_api_throttle.py`) |
+| 5 | Finds out which emails have accounts | Anonymous | Same response and similar timing for "no such email" and "wrong password"; same reset response either way; signup decision D7 | Login with unknown email vs wrong password → identical status and body; reset request for unknown email → same 202; unknown emails are throttled like real ones. **Tested, phases 1 and 4** |
+| 6 | Database leak exposes passwords and tokens | Insider | Argon2id hashes; refresh and reset tokens stored as SHA-256 hashes only | After register, the stored value starts `$argon2id$`; no raw refresh/reset token appears in any table. **Tested, phases 1, 2 and 4** |
 | 7 | Forged or tampered access token | Anonymous | Server pins `HS256`; verify signature **first**, then `exp`, `iss`, `aud` | Requests with a tampered payload, `alg: none`, wrong `aud`, and expired token → all 401 |
 | 8 | Stolen refresh token used by a thief | Thief | Rotation on every refresh; reuse of a used token outside the grace window revokes the whole family (D3, D4) | Refresh with R1 → R2; refresh with R1 again after the grace window → 401, and R2 now also → 401 |
-| 9 | Stays logged in after the victim logs out or resets password | Thief | Logout revokes the family; logout-all and password reset revoke every refresh token of the user | After logout-all, every earlier refresh token → 401 |
-| 10 | Reset token guessed, reused or used late | Anonymous / Insider | `secrets.token_urlsafe(32)`, stored hashed, single-use, expires (D6) | Using a reset token twice → second fails; using one after expiry → fails |
+| 9 | Stays logged in after the victim logs out or resets password | Thief | Logout revokes the family; logout-all and password reset revoke every refresh token of the user | After logout-all, and after a password reset, every earlier refresh token → 401. **Tested, phases 2 and 4** |
+| 10 | Reset token guessed, reused or used late | Anonymous / Insider | `secrets.token_urlsafe(32)`, stored hashed, single-use, expires (D6) | Using a reset token twice → second fails; using one after expiry → fails. **Tested, phase 4** (`test_api_reset.py`) |
 | 11 | OAuth code stolen or callback CSRF | Malicious website | `state` checked on callback; PKCE verifier; redirect URI registered exactly with Google; ID token checked for `iss`, `aud`, `exp` | Callback with a wrong or missing `state` → 400; ID token with wrong `aud` → rejected |
 | 12 | Makes themselves admin | Logged-in user | Role is never taken from a request body, and **no API route changes roles** (phase 3 decision): admins are made in the database | Register with `"role": "admin"` → 422; no request body in the OpenAPI schema has a user `role` field. **Tested, phase 3** (`test_api_sharing.py`) |
 | 13 | Secrets committed to git | Insider / anyone with the repo | Secrets from environment only, fail at startup if missing; secret scan in pre-commit and CI | `gitleaks` over the full git history reports nothing; app fails to start without `JWT_SECRET` |
-| 14 | Tokens or passwords written to logs | Insider | Never log request bodies or tokens; only ids | Log a full login + refresh; assert the password and tokens don't appear in captured logs (except the dev-only reset link, accepted below) |
+| 14 | Tokens or passwords written to logs | Insider | Never log request bodies or tokens; only ids | Log a full login + refresh; assert the password and tokens don't appear in captured logs (except the dev-only reset link, accepted below). **Tested, phase 4**: login, refresh and reset, every logger captured |
 
 ## 6. Decisions this forces
 
@@ -93,6 +93,8 @@
 ## 7. Not covered / accepted risks
 
 - **Reset links in the log** until Friday: anyone with log access can reset a password. Accepted for development only.
+- **Login lockout as a weapon** (phase 4): anyone can block a user's logins for 15 minutes by failing 5 times
+  with their email. Accepted; a CAPTCHA would be the usual fix. Throttle counts live in memory (lost on restart).
 - **30-second refresh grace window:** a thief who replays within it gets through.
 - **Access tokens can't be revoked:** a stolen one works for up to 15 minutes after logout.
 - **Hooks don't catch edits made through Bash:** the `.env` protection is a safety net, not a wall.

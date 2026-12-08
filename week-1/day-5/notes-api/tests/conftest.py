@@ -8,7 +8,9 @@ from fastapi import Depends
 from fastapi.testclient import TestClient
 from notes_api.db import make_engine, make_session_factory
 from notes_api.deps import (
+    get_auth_throttle,
     get_clock,
+    get_mailer,
     get_note_store,
     get_session,
     get_token_codec,
@@ -18,6 +20,7 @@ from notes_api.main import app
 from notes_api.security import TokenCodec
 from notes_api.store import NoteRepo, UserRepo
 from notes_api.store_pg import PgNoteStore, PgUserStore
+from notes_api.throttle import AuthThrottle
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
@@ -26,6 +29,7 @@ from tests.helpers import (
     TEST_JWT_SECRET,
     TEST_PASSWORD,
     MovableClock,
+    RecordingMailer,
     ticking_clock,
 )
 
@@ -42,7 +46,8 @@ def empty_database(eng: Engine) -> None:
     with eng.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE refresh_tokens, note_shares, note_tags, notes, tags, users"
+                "TRUNCATE password_reset_tokens, refresh_tokens, note_shares, note_tags,"
+                " notes, tags, users"
                 " RESTART IDENTITY CASCADE"
             )
         )
@@ -63,8 +68,17 @@ def clock() -> MovableClock:
 
 
 @pytest.fixture
+def mailbox() -> RecordingMailer:
+    """Every "email" the app sends during the test. Request this fixture to read them."""
+    return RecordingMailer()
+
+
+@pytest.fixture
 def client(
-    engine: Engine, monkeypatch: pytest.MonkeyPatch, clock: MovableClock
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: MovableClock,
+    mailbox: RecordingMailer,
 ) -> Iterator[TestClient]:
     """The real app, talking to an EMPTY notes_test database through the Postgres stores."""
     # The app checks JWT_SECRET at startup; monkeypatch undoes this after the test.
@@ -89,6 +103,10 @@ def client(
     app.dependency_overrides[get_note_store] = test_note_store
     app.dependency_overrides[get_token_codec] = lambda: TokenCodec(TEST_JWT_SECRET)
     app.dependency_overrides[get_clock] = lambda: clock
+    # a fresh throttle per test, on the movable clock (the real one is shared by the process)
+    throttle = AuthThrottle(clock)
+    app.dependency_overrides[get_auth_throttle] = lambda: throttle
+    app.dependency_overrides[get_mailer] = lambda: mailbox
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()  # undo the swap, even if the test failed

@@ -82,18 +82,19 @@ def now() -> datetime:
 _now = now  # TokenCodec's default clock
 
 
-# ---------- refresh tokens ----------
+# ---------- refresh and password-reset tokens ----------
 
 REFRESH_TOKEN_LIFETIME = timedelta(days=14)  # decision D3
 REFRESH_GRACE_WINDOW = timedelta(seconds=30)  # decision D3
+RESET_TOKEN_LIFETIME = timedelta(minutes=30)  # decision D6
 
 
-def new_refresh_token() -> str:
+def new_random_token() -> str:
     """32 random bytes from the OS's secure generator, URL-safe text. Unguessable."""
     return secrets.token_urlsafe(32)
 
 
-def hash_refresh_token(token: str) -> str:
+def hash_random_token(token: str) -> str:
     """SHA-256, hex. A FAST hash is right here (unlike passwords): the token is 256 random
     bits, so there is nothing to guess, and a plain hash lets us look it up directly."""
     return hashlib.sha256(token.encode()).hexdigest()
