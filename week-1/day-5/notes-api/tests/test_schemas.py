@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from notes_api.schemas import NoteCreate, NoteOut, NoteUpdate, UserCreate
+from notes_api.schemas import LoginIn, NoteCreate, NoteOut, NoteUpdate, RegisterIn
 from pydantic import ValidationError
 
 # ---------- NoteCreate ----------
@@ -85,7 +85,17 @@ def test_update_rejects(data: dict[str, Any]) -> None:
         NoteUpdate.model_validate(data)
 
 
-# ---------- UserCreate ----------
+# ---------- RegisterIn / LoginIn ----------
+
+VALID_REGISTER = {
+    "email": "rishab@example.com",
+    "username": "rishab",
+    "password": "long enough",
+}
+
+
+def register(**changes: object) -> RegisterIn:
+    return RegisterIn.model_validate({**VALID_REGISTER, **changes})
 
 
 @pytest.mark.parametrize(
@@ -93,7 +103,7 @@ def test_update_rejects(data: dict[str, Any]) -> None:
     [("rishab", "rishab"), ("Rishab_99", "rishab_99"), ("abc", "abc")],
 )
 def test_username_valid_and_lowercased(given: str, stored: str) -> None:
-    assert UserCreate.model_validate({"username": given}).username == stored
+    assert register(username=given).username == stored
 
 
 @pytest.mark.parametrize(
@@ -101,7 +111,50 @@ def test_username_valid_and_lowercased(given: str, stored: str) -> None:
 )
 def test_username_invalid(username: object) -> None:
     with pytest.raises(ValidationError):
-        UserCreate.model_validate({"username": username})
+        register(username=username)
+
+
+def test_email_is_lowercased() -> None:
+    assert register(email="Rishab@Example.COM").email == "rishab@example.com"
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "no-at-sign",
+        "@example.com",
+        "rishab@",
+        "a@b@c",
+        "has space@x.com",
+        "x" * 250 + "@x.com",
+        42,
+    ],
+)
+def test_email_invalid(email: object) -> None:
+    with pytest.raises(ValidationError):
+        register(email=email)
+
+
+@pytest.mark.parametrize("password", ["8 chars!", "x" * 128])
+def test_password_length_limits_accept(password: str) -> None:
+    assert register(password=password).password == password
+
+
+@pytest.mark.parametrize("password", ["7 chars", "x" * 129, 12345678])
+def test_password_length_limits_reject(password: object) -> None:
+    with pytest.raises(ValidationError):
+        register(password=password)
+
+
+def test_login_accepts_a_short_password() -> None:
+    """A short password at login should fail as a wrong password (401), not as invalid input."""
+    assert LoginIn.model_validate({"email": "a@b.c", "password": "x"}).password == "x"
+
+
+def test_register_rejects_a_role_field() -> None:
+    """Role is never taken from the request body (threat model row 12)."""
+    with pytest.raises(ValidationError):
+        register(role="admin")
 
 
 # ---------- output ----------

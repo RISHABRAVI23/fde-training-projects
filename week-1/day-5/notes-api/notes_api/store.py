@@ -24,9 +24,18 @@ def utc_now() -> datetime:
 
 @dataclass(frozen=True)
 class User:
-    id: uuid.UUID  # secret: only ever shown in the POST /users response
+    id: uuid.UUID  # internal; appears only in the user's own access token
     username: str
     created_at: datetime
+    role: str = "user"  # "user" or "admin"
+
+
+@dataclass(frozen=True)
+class Credentials:
+    """What login needs. Kept apart from User so the hash never travels with it into routes."""
+
+    user: User
+    password_hash: str
 
 
 @dataclass(frozen=True)
@@ -44,14 +53,25 @@ class UsernameTakenError(Exception):
     """A user with this username (compared case-insensitively) already exists."""
 
 
+class EmailTakenError(Exception):
+    """An account with this email (compared case-insensitively) already exists."""
+
+
 # ---------- the store "shapes" the routes depend on ----------
 # Both the in-memory stores below and the Postgres stores (store_pg.py) match these,
 # so routes can use either. A type checker (mypy) checks the match: nothing inherits from them.
 
 
 class UserRepo(Protocol):
-    def create(self, username: str) -> User: ...
+    def create(
+        self,
+        username: str,
+        *,
+        email: str | None = None,
+        password_hash: str | None = None,
+    ) -> User: ...
     def get(self, user_id: uuid.UUID) -> User | None: ...
+    def get_credentials(self, email: str) -> Credentials | None: ...
 
 
 class NoteRepo(Protocol):
@@ -84,21 +104,37 @@ class UserStore:
         self._clock = clock
         self._new_id = new_id
         self._users: dict[uuid.UUID, User] = {}
+        self._accounts: dict[str, Credentials] = {}  # by lowercase email
         self._lock = threading.Lock()  # routes run in a thread pool: guard the dict
 
-    def create(self, username: str) -> User:
+    def create(
+        self,
+        username: str,
+        *,
+        email: str | None = None,
+        password_hash: str | None = None,
+    ) -> User:
         username = username.lower()
+        email = None if email is None else email.lower()
         with self._lock:
             # check-and-insert under ONE lock, so two requests can't both take the same name
             if any(u.username == username for u in self._users.values()):
                 raise UsernameTakenError(username)
+            if email is not None and email in self._accounts:
+                raise EmailTakenError(email)
             user = User(id=self._new_id(), username=username, created_at=self._clock())
             self._users[user.id] = user
+            if email is not None and password_hash is not None:
+                self._accounts[email] = Credentials(user, password_hash)
         return user
 
     def get(self, user_id: uuid.UUID) -> User | None:
         with self._lock:
             return self._users.get(user_id)
+
+    def get_credentials(self, email: str) -> Credentials | None:
+        with self._lock:
+            return self._accounts.get(email.lower())
 
 
 class NoteStore:

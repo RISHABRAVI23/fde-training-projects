@@ -85,7 +85,7 @@ ROUTERS = sorted((PACKAGE / "routers").rglob("*.py"))
 
 def test_router_files_are_found() -> None:
     """Guard: if the folder moved, the checks below would silently check nothing."""
-    assert {"users.py", "notes.py"} <= {path.name for path in ROUTERS}
+    assert {"auth.py", "notes.py"} <= {path.name for path in ROUTERS}
 
 
 @pytest.mark.parametrize("path", ROUTERS, ids=lambda p: p.name)
@@ -94,7 +94,7 @@ def test_router_does_not_import_storage(path: Path) -> None:
     assert violations(source, "notes_api.routers", STORAGE) == []
 
 
-@pytest.mark.parametrize("name", ["services.py", "store.py"])
+@pytest.mark.parametrize("name", ["services.py", "store.py", "security.py"])
 def test_inner_layers_import_no_web_or_storage(name: str) -> None:
     source = (PACKAGE / name).read_text(encoding="utf-8")
     assert violations(source, "notes_api", STORAGE + WEB) == []

@@ -7,14 +7,25 @@ import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
 from notes_api.db import make_engine, make_session_factory
-from notes_api.deps import get_note_store, get_session, get_user_store
+from notes_api.deps import (
+    get_note_store,
+    get_session,
+    get_token_codec,
+    get_user_store,
+)
 from notes_api.main import app
+from notes_api.security import TokenCodec
 from notes_api.store import NoteRepo, UserRepo
 from notes_api.store_pg import PgNoteStore, PgUserStore
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
-from tests.helpers import TEST_DATABASE_URL, ticking_clock
+from tests.helpers import (
+    TEST_DATABASE_URL,
+    TEST_JWT_SECRET,
+    TEST_PASSWORD,
+    ticking_clock,
+)
 
 
 @pytest.fixture(scope="session")
@@ -41,8 +52,10 @@ def session(engine: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture
-def client(engine: Engine) -> Iterator[TestClient]:
+def client(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """The real app, talking to an EMPTY notes_test database through the Postgres stores."""
+    # The app checks JWT_SECRET at startup; monkeypatch undoes this after the test.
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     empty_database(engine)
     factory = make_session_factory(engine)
     # ticking clocks: every write is 1 s later, so a changed updated_at is visible
@@ -61,13 +74,22 @@ def client(engine: Engine) -> Iterator[TestClient]:
     app.dependency_overrides[get_session] = test_session
     app.dependency_overrides[get_user_store] = test_user_store
     app.dependency_overrides[get_note_store] = test_note_store
+    app.dependency_overrides[get_token_codec] = lambda: TokenCodec(TEST_JWT_SECRET)
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()  # undo the swap, even if the test failed
 
 
 def make_user(client: TestClient, username: str = "rishab") -> dict[str, str]:
-    """Create a user; return the headers that identify them."""
-    response = client.post("/users", json={"username": username})
-    assert response.status_code == 201, response.text
-    return {"X-User-Id": response.json()["id"]}
+    """Register and log in a user; return the headers that identify them."""
+    email = f"{username}@example.com"
+    response = client.post(
+        "/auth/register",
+        json={"email": email, "username": username, "password": TEST_PASSWORD},
+    )
+    assert response.status_code == 202, response.text
+    response = client.post(
+        "/auth/login", json={"email": email, "password": TEST_PASSWORD}
+    )
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}

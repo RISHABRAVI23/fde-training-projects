@@ -1,10 +1,51 @@
-"""The service layer: the app's rules about notes. No FastAPI, HTTP or SQLAlchemy here."""
+"""The service layer: the app's rules about notes and accounts. No FastAPI, HTTP or SQLAlchemy here."""
 
 import builtins
 import uuid
 from collections.abc import Iterable
 
-from notes_api.store import Note, NoteRepo, User
+from notes_api import security
+from notes_api.store import EmailTakenError, Note, NoteRepo, User, UserRepo
+
+
+class InvalidCredentialsError(Exception):
+    """Unknown email OR wrong password. Deliberately one error, so callers can't tell which."""
+
+
+class AuthService:
+    def __init__(self, users: UserRepo, tokens: security.TokenCodec) -> None:
+        self._users = users
+        self._tokens = tokens
+
+    def register(self, *, email: str, username: str, password: str) -> None:
+        """Create an account. A taken email is NOT an error to the caller (threat model D7).
+
+        The hash is computed FIRST, so "email taken" and "new account" take the same time.
+        A taken username still raises UsernameTakenError: usernames are public anyway.
+        """
+        password_hash = security.hash_password(password)
+        try:
+            self._users.create(username, email=email, password_hash=password_hash)
+        except EmailTakenError:
+            pass  # same outcome as success from the outside; the existing account is untouched
+
+    def login(self, *, email: str, password: str) -> str:
+        """An access token, or InvalidCredentialsError for an unknown email or a wrong password."""
+        credentials = self._users.get_credentials(email)
+        if credentials is None:
+            security.spend_password_check_time(password)  # equal timing (row 5)
+            raise InvalidCredentialsError
+        if not security.verify_password(credentials.password_hash, password):
+            raise InvalidCredentialsError
+        return self._tokens.issue(credentials.user.id)
+
+    def user_for_token(self, token: str) -> User:
+        """The user a valid token belongs to. Raises security.InvalidTokenError otherwise,
+        including when the token is genuine but its user no longer exists."""
+        user = self._users.get(self._tokens.verify(token))
+        if user is None:
+            raise security.InvalidTokenError("unknown user")
+        return user
 
 
 class NoteNotFoundError(Exception):

@@ -74,10 +74,19 @@ class UserRow(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("username ~ '^[a-z0-9_]{3,20}$'", name="username_format"),
+        CheckConstraint("email = lower(email)", name="email_lowercase"),
+        # both set (a real account) or both empty (a user from before accounts existed)
+        CheckConstraint(
+            "(email IS NULL) = (password_hash IS NULL)", name="account_complete"
+        ),
+        CheckConstraint("role IN ('user', 'admin')", name="role_values"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(unique=True)  # stored lowercase (schemas.py)
+    email: Mapped[str | None] = mapped_column(unique=True)  # stored lowercase
+    password_hash: Mapped[str | None]  # Argon2id string; the password is never stored
+    role: Mapped[str] = mapped_column(server_default="user")
     created_at: Mapped[datetime]
 
 

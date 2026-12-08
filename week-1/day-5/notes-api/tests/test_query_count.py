@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, event
 
+from tests.conftest import make_user
+
 
 @contextmanager
 def recorded_queries(engine: Engine) -> Iterator[list[str]]:
@@ -31,12 +33,12 @@ def recorded_queries(engine: Engine) -> Iterator[list[str]]:
 
 
 def add_notes(client: TestClient, username: str, count: int) -> None:
-    user_id = client.post("/users", json={"username": username}).json()["id"]
+    headers = make_user(client, username)
     for i in range(count):
         response = client.post(
             "/notes",
             json={"title": f"{username} {i}", "tags": [f"{username}{i}", "shared"]},
-            headers={"X-User-Id": user_id},
+            headers=headers,
         )
         assert response.status_code == 201
 

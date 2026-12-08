@@ -9,6 +9,7 @@ from notes_api.deps import get_note_store
 from notes_api.main import app
 
 from tests.conftest import make_user
+from tests.helpers import TEST_JWT_SECRET
 
 JSON = {"Content-Type": "application/json"}
 
@@ -53,16 +54,18 @@ def test_create_201_location_and_full_note(client: TestClient) -> None:
     assert note["tags"] == ["shopping", "home"]
     assert note["created_at"] == note["updated_at"]
     assert response.headers["location"] == f"/notes/{note['id']}"
-    # the secret user id never appears in a note
-    assert me["X-User-Id"] not in response.text
+    # the author's email is private: it never appears in a note
+    assert "rishab@example.com" not in response.text
 
 
 @pytest.mark.parametrize(
     "headers",
     [
         {},  # missing header
-        {"X-User-Id": "not-a-uuid"},
-        {"X-User-Id": str(uuid.uuid4())},  # valid format, unknown user
+        {"Authorization": "Basic cmlzaGFiOnB3"},  # wrong scheme
+        {"Authorization": "Bearer"},  # scheme but no token
+        {"Authorization": "Bearer not-a-jwt"},
+        {"X-User-Id": str(uuid.uuid4())},  # the old header means nothing now
     ],
 )
 def test_create_without_valid_identity_401(
@@ -345,7 +348,11 @@ def test_put_is_405(client: TestClient) -> None:
     assert code_of(response) == "method_not_allowed"
 
 
-def test_unexpected_error_500_without_internal_details() -> None:
+def test_unexpected_error_500_without_internal_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)  # this test builds its own client
+
     def broken_store() -> None:
         raise RuntimeError("secret internal detail")
 
