@@ -1,25 +1,35 @@
-"""Routes under /auth: register, log in, refresh, log out, log out everywhere.
+"""Routes under /auth: register, log in, refresh, log out, log out everywhere, reset password.
 
 The refresh token travels ONLY in an HttpOnly cookie, never in a response body
 (why: docs/decisions/0001-token-storage.md).
 """
 
+import math
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, Depends, Response
+from fastapi import APIRouter, Cookie, Depends, Request, Response
 
 from notes_api.deps import body_of, current_user, get_auth_service
 from notes_api.errors import APIError, error_response
 from notes_api.routers.openapi import json_body_docs
-from notes_api.schemas import LoginIn, MessageOut, RegisterIn, TokenOut
+from notes_api.schemas import (
+    LoginIn,
+    MessageOut,
+    PasswordResetConfirmIn,
+    PasswordResetRequestIn,
+    RegisterIn,
+    TokenOut,
+)
 from notes_api.security import ACCESS_TOKEN_LIFETIME, REFRESH_TOKEN_LIFETIME
 from notes_api.services import (
     AuthService,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
+    InvalidResetTokenError,
     IssuedTokens,
 )
 from notes_api.store import User, UsernameTakenError
+from notes_api.throttle import TooManyAttemptsError
 
 router = APIRouter(prefix="/auth")
 
@@ -28,6 +38,11 @@ RefreshCookie = Annotated[str | None, Cookie(alias="refresh_token")]
 
 REFRESH_COOKIE = "refresh_token"
 COOKIE_PATH = "/auth"  # sent only to the auth routes, never with ordinary API calls
+
+# One message whether or not an account has this email (row 5).
+RESET_REQUEST_MESSAGE = (
+    "If an account has this email, a reset link has been sent to it."
+)
 
 # One message whether or not the email was already registered (threat model D7).
 REGISTER_MESSAGE = (
@@ -52,6 +67,13 @@ def _clear_refresh_cookie(response: Response) -> None:
     response.delete_cookie(
         REFRESH_COOKIE, path=COOKIE_PATH, httponly=True, secure=True, samesite="strict"
     )
+
+
+def _client_ip(request: Request) -> str:
+    """The address of the TCP connection. X-Forwarded-For is ignored on purpose: any client can
+    send it, so trusting it would let an attacker pick a fresh "IP" for every guess.
+    Behind a real proxy, configure uvicorn's --forwarded-allow-ips instead."""
+    return request.client.host if request.client else "unknown"
 
 
 def _token_out(response: Response, tokens: IssuedTokens) -> TokenOut:
@@ -92,10 +114,21 @@ def register(
 def login(
     payload: Annotated[LoginIn, Depends(body_of(LoginIn))],
     auth: Auth,
+    request: Request,
     response: Response,
-) -> TokenOut:
+) -> TokenOut | Response:
     try:
-        tokens = auth.login(email=payload.email, password=payload.password)
+        tokens = auth.login(
+            email=payload.email, password=payload.password, ip=_client_ip(request)
+        )
+    except TooManyAttemptsError as e:
+        seconds = math.ceil(e.retry_after.total_seconds())  # whole seconds, rounded UP
+        return error_response(
+            429,
+            "too_many_attempts",
+            "Too many failed logins. Try again later.",
+            headers={"Retry-After": str(seconds)},
+        )
     except InvalidCredentialsError:
         # Same status, code and message for "no such email" and "wrong password" (row 5).
         raise APIError(
@@ -135,4 +168,47 @@ def logout_all(auth: Auth, user: Annotated[User, Depends(current_user)]) -> Resp
     auth.logout_everywhere(user)
     done = Response(status_code=204)
     _clear_refresh_cookie(done)
+    return done
+
+
+# ---------- password reset ----------
+
+
+@router.post(
+    "/password-reset/request",
+    status_code=202,
+    response_model=MessageOut,
+    openapi_extra=json_body_docs(PasswordResetRequestIn),
+)
+def request_password_reset(
+    payload: Annotated[
+        PasswordResetRequestIn, Depends(body_of(PasswordResetRequestIn))
+    ],
+    auth: Auth,
+) -> MessageOut:
+    auth.request_password_reset(payload.email)
+    return MessageOut(message=RESET_REQUEST_MESSAGE)  # the same, whatever happened
+
+
+@router.post(
+    "/password-reset/confirm",
+    status_code=204,
+    openapi_extra=json_body_docs(PasswordResetConfirmIn),
+)
+def confirm_password_reset(
+    payload: Annotated[
+        PasswordResetConfirmIn, Depends(body_of(PasswordResetConfirmIn))
+    ],
+    auth: Auth,
+) -> Response:
+    try:
+        auth.reset_password(payload.token, payload.new_password)
+    except InvalidResetTokenError:
+        raise APIError(
+            400,
+            "invalid_reset_token",
+            "This reset link is invalid, used or expired. Request a new one.",
+        ) from None
+    done = Response(status_code=204)
+    _clear_refresh_cookie(done)  # this device's session was revoked too
     return done

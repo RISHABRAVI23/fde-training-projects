@@ -98,6 +98,16 @@ class LoginIn(_StrictInput):
     password: LoginPassword
 
 
+class PasswordResetRequestIn(_StrictInput):
+    email: Email
+
+
+class PasswordResetConfirmIn(_StrictInput):
+    # real tokens are 43 characters; the cap only stops huge inputs
+    token: Annotated[str, Field(min_length=1, max_length=128)]
+    new_password: NewPassword
+
+
 class NoteCreate(_StrictInput):
     title: Title
     body: Body = ""

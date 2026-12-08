@@ -82,6 +82,17 @@ class RefreshToken:
     revoked_at: datetime | None
 
 
+@dataclass(frozen=True)
+class PasswordResetToken:
+    """A stored reset token (its hash lives only in the database, never here)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    created_at: datetime
+    expires_at: datetime
+    used_at: datetime | None
+
+
 # ---------- the store "shapes" the routes depend on ----------
 # Both the in-memory stores below and the Postgres stores (store_pg.py) match these,
 # so routes can use either. A type checker (mypy) checks the match: nothing inherits from them.
@@ -114,6 +125,30 @@ class RefreshTokenRepo(Protocol):
     def commit(self) -> None: ...
 
 
+class PasswordResetRepo(Protocol):
+    """Like RefreshTokenRepo, these methods do NOT commit: a reset changes the password,
+    the reset tokens and the refresh tokens together, so the caller commits once at the end."""
+
+    def add(
+        self,
+        *,
+        user_id: uuid.UUID,
+        token_hash: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> PasswordResetToken: ...
+    def find_for_update(self, token_hash: str) -> PasswordResetToken | None:
+        """Find by hash and LOCK the row until commit, so the same token can't be used twice
+        by two requests at once."""
+        ...
+
+    def use_all_for_user(self, user_id: uuid.UUID, *, at: datetime) -> None:
+        """Mark every still-unused token of the user as used (the one just used included)."""
+        ...
+
+    def commit(self) -> None: ...
+
+
 class UserRepo(Protocol):
     def create(
         self,
@@ -125,6 +160,9 @@ class UserRepo(Protocol):
     def get(self, user_id: uuid.UUID) -> User | None: ...
     def get_by_username(self, username: str) -> User | None: ...
     def get_credentials(self, email: str) -> Credentials | None: ...
+    def set_password_hash(self, user_id: uuid.UUID, password_hash: str) -> None:
+        """Does NOT commit (it's part of a password reset; see PasswordResetRepo)."""
+        ...
 
 
 class NoteRepo(Protocol):
@@ -210,6 +248,14 @@ class UserStore:
     def get_credentials(self, email: str) -> Credentials | None:
         with self._lock:
             return self._accounts.get(email.lower())
+
+    def set_password_hash(self, user_id: uuid.UUID, password_hash: str) -> None:
+        with self._lock:
+            for email, credentials in self._accounts.items():
+                if credentials.user.id == user_id:
+                    self._accounts[email] = Credentials(credentials.user, password_hash)
+                    return
+        raise KeyError(user_id)
 
 
 class NoteStore:

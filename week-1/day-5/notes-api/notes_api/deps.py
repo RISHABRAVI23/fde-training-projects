@@ -6,6 +6,7 @@ The contract says 401 must win. Reading the body in a dependency that depends on
 means validation can only happen after authentication succeeded.
 """
 
+import os
 from collections.abc import Awaitable, Callable, Iterator
 from functools import cache
 from typing import Annotated, TypeVar
@@ -17,10 +18,24 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
+from notes_api.mailer import LogMailer, Mailer
 from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
 from notes_api.services import AuthService, NoteService
-from notes_api.store import Clock, NoteRepo, RefreshTokenRepo, User, UserRepo
-from notes_api.store_pg import PgNoteStore, PgRefreshTokenStore, PgUserStore
+from notes_api.store import (
+    Clock,
+    NoteRepo,
+    PasswordResetRepo,
+    RefreshTokenRepo,
+    User,
+    UserRepo,
+)
+from notes_api.store_pg import (
+    PgNoteStore,
+    PgPasswordResetStore,
+    PgRefreshTokenStore,
+    PgUserStore,
+)
+from notes_api.throttle import AuthThrottle
 
 MAX_BODY_BYTES = 4096
 
@@ -75,13 +90,35 @@ def get_clock() -> Clock:
     return now
 
 
+@cache  # ONE throttle for the whole process: its counts must outlive a single request
+def get_auth_throttle() -> AuthThrottle:
+    return AuthThrottle(now)
+
+
+def get_reset_token_store(
+    session: Annotated[Session, Depends(get_session)],
+) -> PasswordResetRepo:
+    return PgPasswordResetStore(session)
+
+
+@cache
+def get_mailer() -> Mailer:
+    """Reset links point at APP_BASE_URL (default: this local server)."""
+    return LogMailer(os.environ.get("APP_BASE_URL", "http://127.0.0.1:8000"))
+
+
 def get_auth_service(
     users: Annotated[UserRepo, Depends(get_user_store)],
     tokens: Annotated[TokenCodec, Depends(get_token_codec)],
     refresh_tokens: Annotated[RefreshTokenRepo, Depends(get_refresh_token_store)],
+    reset_tokens: Annotated[PasswordResetRepo, Depends(get_reset_token_store)],
+    throttle: Annotated[AuthThrottle, Depends(get_auth_throttle)],
+    mailer: Annotated[Mailer, Depends(get_mailer)],
     clock: Annotated[Clock, Depends(get_clock)],
 ) -> AuthService:
-    return AuthService(users, tokens, refresh_tokens, clock)
+    return AuthService(
+        users, tokens, refresh_tokens, reset_tokens, throttle, mailer, clock
+    )
 
 
 # ---------- identity ----------

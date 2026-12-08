@@ -2,6 +2,8 @@ import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+from notes_api.mailer import LogMailer
+
 # Tests NEVER touch the real `notes` database: they use `notes_test` (emptied before each test).
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -42,3 +44,15 @@ def frozen_clock() -> Callable[[], datetime]:
     """A fake clock that never moves: everything gets the SAME timestamp (to test tie-breaking)."""
     fixed = datetime(2026, 11, 28, 10, 0, 0, tzinfo=UTC)
     return lambda: fixed
+
+
+class RecordingMailer(LogMailer):
+    """The real dev mailer (it still writes the log line), plus a list tests can read."""
+
+    def __init__(self) -> None:
+        super().__init__("http://testserver")
+        self.sent: list[tuple[str, str]] = []  # (email, token)
+
+    def send_password_reset(self, email: str, token: str) -> None:
+        super().send_password_reset(email, token)
+        self.sent.append((email, token))

@@ -21,6 +21,7 @@ from notes_api.db import (
     NoteRow,
     NoteShareRow,
     NoteTagRow,
+    PasswordResetTokenRow,
     RefreshTokenRow,
     TagRow,
     UserRow,
@@ -31,6 +32,7 @@ from notes_api.store import (
     EmailTakenError,
     IdFactory,
     Note,
+    PasswordResetToken,
     RefreshToken,
     Share,
     ShareRole,
@@ -112,6 +114,65 @@ class PgUserStore:
         if row is None or row.password_hash is None:
             return None
         return Credentials(_user(row), row.password_hash)
+
+    def set_password_hash(self, user_id: uuid.UUID, password_hash: str) -> None:
+        """No commit here: the password reset commits everything at once."""
+        result = self._session.execute(
+            update(UserRow)
+            .where(UserRow.id == user_id)
+            .values(password_hash=password_hash)
+        )
+        if result.rowcount == 0:  # type: ignore[attr-defined]
+            raise KeyError(user_id)
+
+
+class PgPasswordResetStore:
+    """Reset tokens. Writes are NOT committed here (see PasswordResetRepo)."""
+
+    def __init__(self, session: Session, new_id: IdFactory = uuid.uuid7) -> None:
+        self._session = session
+        self._new_id = new_id
+
+    def add(
+        self,
+        *,
+        user_id: uuid.UUID,
+        token_hash: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> PasswordResetToken:
+        row = PasswordResetTokenRow(
+            id=self._new_id(),
+            user_id=user_id,
+            token_hash=token_hash,
+            created_at=created_at,
+            expires_at=expires_at,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return _reset_token(row)
+
+    def find_for_update(self, token_hash: str) -> PasswordResetToken | None:
+        row = self._session.scalar(
+            select(PasswordResetTokenRow)
+            .where(PasswordResetTokenRow.token_hash == token_hash)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return None if row is None else _reset_token(row)
+
+    def use_all_for_user(self, user_id: uuid.UUID, *, at: datetime) -> None:
+        self._session.execute(
+            update(PasswordResetTokenRow)
+            .where(
+                PasswordResetTokenRow.user_id == user_id,
+                PasswordResetTokenRow.used_at.is_(None),
+            )
+            .values(used_at=at)
+        )
+
+    def commit(self) -> None:
+        self._session.commit()
 
 
 class PgRefreshTokenStore:
@@ -431,6 +492,16 @@ class PgNoteStore:
 def _user(row: UserRow) -> User:
     return User(
         id=row.id, username=row.username, created_at=row.created_at, role=row.role
+    )
+
+
+def _reset_token(row: PasswordResetTokenRow) -> PasswordResetToken:
+    return PasswordResetToken(
+        id=row.id,
+        user_id=row.user_id,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+        used_at=row.used_at,
     )
 
 
