@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from notes_api.db import database_url
 from notes_api.deps import MAX_BODY_BYTES
 from notes_api.errors import (
     APIError,
@@ -38,6 +39,7 @@ from notes_api.services import (
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fail at STARTUP, loudly, rather than on the first login (or worse, with a default secret).
     load_jwt_secret()
+    database_url()
     yield
 
 

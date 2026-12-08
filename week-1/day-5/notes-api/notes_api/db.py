@@ -31,12 +31,18 @@ from sqlalchemy.orm import (
     sessionmaker,
 )
 
-DEFAULT_DATABASE_URL = "postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes"
-
 
 def database_url() -> str:
-    """DATABASE_URL from the environment, or the local Docker database."""
-    return os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)
+    """DATABASE_URL from the environment. Missing → RuntimeError, never a built-in default.
+
+    A default URL would put a password in the code, and a deployment that forgot the setting
+    would quietly use it instead of failing (SECURITY_FINDINGS.md O3). README shows the
+    local value to set.
+    """
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set. Set it in the environment.")
+    return url
 
 
 def make_engine(url: str | None = None, *, echo: bool | None = None) -> Engine:

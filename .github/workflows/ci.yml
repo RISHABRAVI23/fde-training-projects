@@ -58,3 +58,25 @@ jobs:
         run: |
           alembic upgrade head
           python -m pytest -q
+
+  secrets:
+    # Threat model row 13: scan EVERY commit, not just this PR's, for leaked secrets.
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # from the release's gitleaks_8.30.1_checksums.txt: refuse a tampered download
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # the full history (the default is only the latest commit)
+
+      - name: Install gitleaks
+        run: |
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${file}"
+          echo "${GITLEAKS_SHA256}  ${file}" | sha256sum --check
+          tar -xzf "${file}" gitleaks
+
+      - name: Scan the full git history
+        run: ./gitleaks git --redact --no-banner --verbose .
