@@ -1,9 +1,11 @@
-"""Passwords (Argon2id) and access tokens (HS256 JWTs). No FastAPI or SQLAlchemy here.
+"""Passwords (Argon2id), access tokens (HS256 JWTs) and refresh tokens. No FastAPI or SQLAlchemy here.
 
 Threat model rows covered: 5 (equal timing for unknown emails), 6 (hashes only), 7 (token checks).
 """
 
+import hashlib
 import os
+import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -72,8 +74,29 @@ def load_jwt_secret() -> str:
     return secret
 
 
-def _now() -> datetime:
+def now() -> datetime:
+    """The current UTC time (the default clock; tests pass their own)."""
     return datetime.now(UTC)
+
+
+_now = now  # TokenCodec's default clock
+
+
+# ---------- refresh tokens ----------
+
+REFRESH_TOKEN_LIFETIME = timedelta(days=14)  # decision D3
+REFRESH_GRACE_WINDOW = timedelta(seconds=30)  # decision D3
+
+
+def new_refresh_token() -> str:
+    """32 random bytes from the OS's secure generator, URL-safe text. Unguessable."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_refresh_token(token: str) -> str:
+    """SHA-256, hex. A FAST hash is right here (unlike passwords): the token is 256 random
+    bits, so there is nothing to guess, and a plain hash lets us look it up directly."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 class TokenCodec:

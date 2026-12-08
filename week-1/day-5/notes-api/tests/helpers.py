@@ -25,6 +25,19 @@ def ticking_clock(start: datetime | None = None) -> Callable[[], datetime]:
     return clock
 
 
+class MovableClock:
+    """A fake clock that stands still until a test moves it: clock.advance(seconds=31)."""
+
+    def __init__(self, start: datetime | None = None) -> None:
+        self.now = start or datetime(2026, 12, 8, 10, 0, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **delta: float) -> None:
+        self.now += timedelta(**delta)
+
+
 def frozen_clock() -> Callable[[], datetime]:
     """A fake clock that never moves: everything gets the SAME timestamp (to test tie-breaking)."""
     fixed = datetime(2026, 11, 28, 10, 0, 0, tzinfo=UTC)
