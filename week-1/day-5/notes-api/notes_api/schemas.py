@@ -5,7 +5,7 @@ Every field rule here comes from CONTRACT.md sections 1 and 6.
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
@@ -118,6 +118,10 @@ class NoteUpdate(_StrictInput):
         return self
 
 
+class ShareIn(_StrictInput):
+    role: Literal["viewer", "editor"]
+
+
 # ---------- output ----------
 
 
@@ -146,3 +150,12 @@ class NoteList(BaseModel):
     offset: int
     limit: int
     total: int
+
+
+class ShareOut(BaseModel):
+    username: str
+    role: Literal["viewer", "editor"]
+
+
+class ShareList(BaseModel):
+    items: list[ShareOut]

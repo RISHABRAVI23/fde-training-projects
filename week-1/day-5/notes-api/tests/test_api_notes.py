@@ -1,12 +1,14 @@
 """The /notes endpoints, tested against CONTRACT.md: every status code, the order of checks, and the examples."""
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from notes_api.deps import get_note_store
+from notes_api.deps import current_user, get_note_store
 from notes_api.main import app
+from notes_api.store import User
 
 from tests.conftest import make_user
 from tests.helpers import TEST_JWT_SECRET
@@ -26,6 +28,15 @@ def create(
 
 def code_of(response: Any) -> str:
     return str(response.json()["error"]["code"])
+
+
+def share(
+    client: TestClient, owner: dict[str, str], note_id: str, username: str, role: str
+) -> None:
+    response = client.put(
+        f"/notes/{note_id}/shares/{username}", json={"role": role}, headers=owner
+    )
+    assert response.status_code == 204, response.text
 
 
 # ---------- POST /notes ----------
@@ -166,21 +177,29 @@ def test_order_404_beats_403(client: TestClient) -> None:
 # ---------- GET /notes/{id} ----------
 
 
-def test_get_one_is_public(client: TestClient) -> None:
-    note = create(client, make_user(client))
-    response = client.get(f"/notes/{note['id']}")  # no header needed
+def test_get_one_returns_the_note_to_its_author(client: TestClient) -> None:
+    me = make_user(client)
+    note = create(client, me)
+    response = client.get(f"/notes/{note['id']}", headers=me)
     assert response.status_code == 200
     assert response.json() == note
 
 
+def test_get_one_requires_login(client: TestClient) -> None:
+    """Phase 3: reading is no longer public."""
+    note = create(client, make_user(client))
+    response = client.get(f"/notes/{note['id']}")
+    assert response.status_code == 401
+
+
 def test_get_unknown_404(client: TestClient) -> None:
-    response = client.get(f"/notes/{uuid.uuid4()}")
+    response = client.get(f"/notes/{uuid.uuid4()}", headers=make_user(client))
     assert response.status_code == 404
     assert code_of(response) == "note_not_found"
 
 
 def test_get_bad_uuid_422(client: TestClient) -> None:
-    response = client.get("/notes/abc")
+    response = client.get("/notes/abc", headers=make_user(client))
     assert response.status_code == 422
     assert response.json()["error"]["details"][0]["field"] == "note_id"
 
@@ -189,7 +208,7 @@ def test_get_bad_uuid_422(client: TestClient) -> None:
 
 
 def test_list_empty(client: TestClient) -> None:
-    response = client.get("/notes")
+    response = client.get("/notes", headers=make_user(client))
     assert response.status_code == 200
     assert response.json() == {"items": [], "offset": 0, "limit": 20, "total": 0}
 
@@ -198,7 +217,7 @@ def test_list_newest_first_with_pagination(client: TestClient) -> None:
     me = make_user(client)
     for i in range(5):
         create(client, me, title=f"n{i}")
-    data = client.get("/notes", params={"offset": 1, "limit": 2}).json()
+    data = client.get("/notes", params={"offset": 1, "limit": 2}, headers=me).json()
     assert [n["title"] for n in data["items"]] == ["n3", "n2"]
     assert (data["offset"], data["limit"], data["total"]) == (1, 2, 5)
 
@@ -208,7 +227,7 @@ def test_list_tag_ranking_through_the_api(client: TestClient) -> None:
     create(client, me, title="one", tags=["work"])
     create(client, me, title="both", tags=["work", "urgent"])
     create(client, me, title="neither", tags=["home"])
-    data = client.get("/notes?tag=Work&tag=urgent").json()
+    data = client.get("/notes?tag=Work&tag=urgent", headers=me).json()
     assert [n["title"] for n in data["items"]] == ["both", "one"]
     assert data["total"] == 2
 
@@ -217,11 +236,17 @@ def test_list_q_and_author_filters(client: TestClient) -> None:
     rishab = make_user(client, "rishab")
     priya = make_user(client, "priya")
     create(client, rishab, title="Buy MILK")
-    create(client, priya, title="milk too")
+    shared = create(client, priya, title="milk too")
     create(client, rishab, title="other")
-    data = client.get("/notes", params={"q": "milk", "author": "RISHAB"}).json()
+    share(client, priya, shared["id"], "rishab", "viewer")
+    data = client.get("/notes", params={"q": "milk"}, headers=rishab).json()
+    assert [n["title"] for n in data["items"]] == ["milk too", "Buy MILK"]
+    data = client.get(
+        "/notes", params={"q": "milk", "author": "RISHAB"}, headers=rishab
+    ).json()
     assert [n["title"] for n in data["items"]] == ["Buy MILK"]
-    assert client.get("/notes", params={"author": "nobody"}).json()["total"] == 0
+    nobody = client.get("/notes", params={"author": "nobody"}, headers=rishab)
+    assert nobody.json()["total"] == 0
 
 
 @pytest.mark.parametrize(
@@ -229,14 +254,15 @@ def test_list_q_and_author_filters(client: TestClient) -> None:
     [{"offset": -1}, {"limit": 0}, {"limit": 101}, {"limit": "abc"}, {"offset": "1.5"}],
 )
 def test_list_bad_query_values_422(client: TestClient, params: dict[str, Any]) -> None:
-    response = client.get("/notes", params=params)
+    response = client.get("/notes", params=params, headers=make_user(client))
     assert response.status_code == 422
     assert response.json()["error"]["message"] == "Request is invalid."
 
 
 def test_list_offset_past_end_is_empty_200(client: TestClient) -> None:
-    create(client, make_user(client))
-    data = client.get("/notes", params={"offset": 99}).json()
+    me = make_user(client)
+    create(client, me)
+    data = client.get("/notes", params={"offset": 99}, headers=me).json()
     assert (data["items"], data["total"]) == ([], 1)
 
 
@@ -280,15 +306,17 @@ def test_patch_explicit_null_422(client: TestClient) -> None:
     assert response.status_code == 422
 
 
-def test_patch_someone_elses_note_403(client: TestClient) -> None:
-    note = create(client, make_user(client, "rishab"))
+def test_patch_someone_elses_unshared_note_404(client: TestClient) -> None:
+    """D1: priya can't see the note, so she can't even learn that it exists."""
+    rishab = make_user(client, "rishab")
+    note = create(client, rishab)
     priya = make_user(client, "priya")
     response = client.patch(
         f"/notes/{note['id']}", json={"title": "Hacked"}, headers=priya
     )
-    assert response.status_code == 403
-    assert code_of(response) == "not_author"
-    assert client.get(f"/notes/{note['id']}").json()["title"] == "t"  # unchanged
+    assert response.status_code == 404
+    assert code_of(response) == "note_not_found"
+    assert client.get(f"/notes/{note['id']}", headers=rishab).json()["title"] == "t"
 
 
 def test_patch_unknown_note_404(client: TestClient) -> None:
@@ -320,13 +348,13 @@ def test_delete_204_then_404(client: TestClient) -> None:
     assert first.content == b""
     second = client.delete(f"/notes/{note['id']}", headers=me)
     assert second.status_code == 404
-    assert client.get(f"/notes/{note['id']}").status_code == 404
+    assert client.get(f"/notes/{note['id']}", headers=me).status_code == 404
 
 
-def test_delete_someone_elses_note_403(client: TestClient) -> None:
+def test_delete_someone_elses_unshared_note_404(client: TestClient) -> None:
     note = create(client, make_user(client, "rishab"))
     response = client.delete(f"/notes/{note['id']}", headers=make_user(client, "priya"))
-    assert response.status_code == 403
+    assert response.status_code == 404
 
 
 def test_delete_without_header_401(client: TestClient) -> None:
@@ -357,6 +385,10 @@ def test_unexpected_error_500_without_internal_details(
         raise RuntimeError("secret internal detail")
 
     app.dependency_overrides[get_note_store] = broken_store
+    # a fake caller, so the request gets past authentication to the broken store
+    app.dependency_overrides[current_user] = lambda: User(
+        id=uuid.uuid4(), username="rishab", created_at=datetime.now(UTC)
+    )
     try:
         # raise_server_exceptions=False: get the 500 RESPONSE instead of the test crashing with the exception
         with TestClient(app, raise_server_exceptions=False) as client:
@@ -407,18 +439,19 @@ def test_contract_example_2_missing_title(client: TestClient) -> None:
     }
 
 
-def test_contract_example_3_not_author(client: TestClient) -> None:
-    note = create(client, make_user(client, "rishab"), title="Buy milk")
+def test_contract_example_3_viewer_cannot_edit(client: TestClient) -> None:
+    rishab = make_user(client, "rishab")
+    note = create(client, rishab, title="Buy milk")
+    priya = make_user(client, "priya")
+    share(client, rishab, note["id"], "priya", "viewer")
     response = client.patch(
-        f"/notes/{note['id']}",
-        json={"title": "Hacked"},
-        headers=make_user(client, "priya"),
+        f"/notes/{note['id']}", json={"title": "Hacked"}, headers=priya
     )
     assert response.status_code == 403
     assert response.json() == {
         "error": {
-            "code": "not_author",
-            "message": "Only the author can edit this note.",
+            "code": "forbidden",
+            "message": "You don't have permission to do this to this note.",
             "details": [],
         }
     }

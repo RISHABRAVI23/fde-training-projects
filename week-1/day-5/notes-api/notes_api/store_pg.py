@@ -17,7 +17,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from notes_api.db import NoteRow, NoteTagRow, RefreshTokenRow, TagRow, UserRow
+from notes_api.db import (
+    NoteRow,
+    NoteShareRow,
+    NoteTagRow,
+    RefreshTokenRow,
+    TagRow,
+    UserRow,
+)
 from notes_api.store import (
     Clock,
     Credentials,
@@ -25,6 +32,8 @@ from notes_api.store import (
     IdFactory,
     Note,
     RefreshToken,
+    Share,
+    ShareRole,
     User,
     UsernameTakenError,
     utc_now,
@@ -88,6 +97,12 @@ class PgUserStore:
 
     def get(self, user_id: uuid.UUID) -> User | None:
         row = self._session.get(UserRow, user_id)
+        return None if row is None else _user(row)
+
+    def get_by_username(self, username: str) -> User | None:
+        row = self._session.scalar(
+            select(UserRow).where(UserRow.username == username.lower())
+        )
         return None if row is None else _user(row)
 
     def get_credentials(self, email: str) -> Credentials | None:
@@ -268,17 +283,31 @@ class PgNoteStore:
         q: str | None = None,
         tags: Iterable[str] = (),
         author: str | None = None,
+        visible_to: str | None = None,
         offset: int = 0,
         limit: int = 20,
     ) -> tuple[list[Note], int]:
         """Filter, sort and paginate in SQL. Returns (this page of notes, total number of matches).
 
+        - visible_to: only notes this username wrote or that are shared with them
         - author: exact username, case-insensitive
         - q: substring of title OR body, case-insensitive (ILIKE, with %, _ and \\ escaped)
         - tags: notes with AT LEAST ONE of them, most matching tags first
         - then newest first (created_at, then id, both descending)
         """
         conditions: builtins.list[ColumnElement[bool]] = []
+        if visible_to is not None:
+            viewer_id = select(UserRow.id).where(UserRow.username == visible_to)
+            conditions.append(
+                or_(
+                    NoteRow.author_id.in_(viewer_id),
+                    NoteRow.id.in_(
+                        select(NoteShareRow.note_id).where(
+                            NoteShareRow.user_id.in_(viewer_id)
+                        )
+                    ),
+                )
+            )
         if author is not None:
             conditions.append(
                 NoteRow.author_id.in_(
@@ -322,6 +351,55 @@ class PgNoteStore:
         rows = self._session.scalars(page_stmt).all()
         total = self._session.scalar(count_stmt) or 0
         return [_note(r) for r in rows], total
+
+    # ---------- shares ----------
+
+    def share_role(self, note_id: uuid.UUID, username: str) -> ShareRole | None:
+        role = self._session.scalar(
+            select(NoteShareRow.role)
+            .join(UserRow, UserRow.id == NoteShareRow.user_id)
+            .where(NoteShareRow.note_id == note_id, UserRow.username == username)
+        )
+        return _share_role(role) if role is not None else None
+
+    def put_share(self, note_id: uuid.UUID, username: str, role: ShareRole) -> None:
+        """Raises KeyError if the user doesn't exist (callers check first)."""
+        user_id = self._session.scalar(
+            select(UserRow.id).where(UserRow.username == username)
+        )
+        if user_id is None:
+            raise KeyError(f"unknown user {username!r}")
+        # Upsert: sharing twice changes the role instead of failing on the primary key.
+        self._session.execute(
+            insert(NoteShareRow)
+            .values(note_id=note_id, user_id=user_id, role=role)
+            .on_conflict_do_update(
+                index_elements=["note_id", "user_id"], set_={"role": role}
+            )
+        )
+        self._session.commit()
+
+    def delete_share(self, note_id: uuid.UUID, username: str) -> bool:
+        result = self._session.execute(
+            delete(NoteShareRow).where(
+                NoteShareRow.note_id == note_id,
+                NoteShareRow.user_id.in_(
+                    select(UserRow.id).where(UserRow.username == username)
+                ),
+            )
+        )
+        self._session.commit()
+        deleted: int = result.rowcount  # type: ignore[attr-defined]
+        return deleted > 0
+
+    def list_shares(self, note_id: uuid.UUID) -> builtins.list[Share]:
+        rows = self._session.execute(
+            select(UserRow.username, NoteShareRow.role)
+            .join(UserRow, UserRow.id == NoteShareRow.user_id)
+            .where(NoteShareRow.note_id == note_id)
+            .order_by(UserRow.username)
+        ).all()
+        return [Share(username, _share_role(role)) for username, role in rows]
 
     # ---------- helpers ----------
 
@@ -367,6 +445,15 @@ def _refresh_token(row: RefreshTokenRow) -> RefreshToken:
         replaced_by=row.replaced_by,
         revoked_at=row.revoked_at,
     )
+
+
+def _share_role(role: str) -> ShareRole:
+    """The database's CHECK constraint allows only these two; anything else is a bug."""
+    if role == "viewer":
+        return "viewer"
+    if role == "editor":
+        return "editor"
+    raise ValueError(f"unexpected share role {role!r}")
 
 
 def _tag_names(row: NoteRow) -> list[str]:

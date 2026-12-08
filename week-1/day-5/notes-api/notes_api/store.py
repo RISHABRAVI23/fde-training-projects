@@ -6,15 +6,18 @@ reference implementation (test_store.py still runs against them).
 Values passed in are assumed to be already validated (that's schemas.py's job).
 """
 
+import builtins
 import threading
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 Clock = Callable[[], datetime]
 IdFactory = Callable[[], uuid.UUID]
+ShareRole = Literal["viewer", "editor"]
+SHARE_ROLES: tuple[ShareRole, ...] = ("viewer", "editor")
 
 
 def utc_now() -> datetime:
@@ -47,6 +50,14 @@ class Note:
     tags: tuple[str, ...]  # a tuple, so a stored Note can't be changed from outside
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class Share:
+    """A note shared with one user (the owner is never listed: ownership is Note.author)."""
+
+    username: str
+    role: ShareRole
 
 
 class UsernameTakenError(Exception):
@@ -112,6 +123,7 @@ class UserRepo(Protocol):
         password_hash: str | None = None,
     ) -> User: ...
     def get(self, user_id: uuid.UUID) -> User | None: ...
+    def get_by_username(self, username: str) -> User | None: ...
     def get_credentials(self, email: str) -> Credentials | None: ...
 
 
@@ -135,9 +147,26 @@ class NoteRepo(Protocol):
         q: str | None = None,
         tags: Iterable[str] = (),
         author: str | None = None,
+        visible_to: str | None = None,
         offset: int = 0,
         limit: int = 20,
-    ) -> tuple[list[Note], int]: ...
+    ) -> tuple[list[Note], int]:
+        """visible_to=username: only notes that user wrote or that are shared with them."""
+        ...
+
+    # ---------- shares (the caller has already checked the user exists) ----------
+    def share_role(self, note_id: uuid.UUID, username: str) -> ShareRole | None: ...
+    def put_share(self, note_id: uuid.UUID, username: str, role: ShareRole) -> None:
+        """Share the note with the user, or change the role of an existing share."""
+        ...
+
+    def delete_share(self, note_id: uuid.UUID, username: str) -> bool:
+        """Remove the share; False if there wasn't one."""
+        ...
+
+    def list_shares(self, note_id: uuid.UUID) -> builtins.list[Share]:
+        """The note's shares, by username A-Z."""
+        ...
 
 
 class UserStore:
@@ -173,6 +202,11 @@ class UserStore:
         with self._lock:
             return self._users.get(user_id)
 
+    def get_by_username(self, username: str) -> User | None:
+        wanted = username.lower()
+        with self._lock:
+            return next((u for u in self._users.values() if u.username == wanted), None)
+
     def get_credentials(self, email: str) -> Credentials | None:
         with self._lock:
             return self._accounts.get(email.lower())
@@ -183,6 +217,9 @@ class NoteStore:
         self._clock = clock
         self._new_id = new_id
         self._notes: dict[uuid.UUID, Note] = {}
+        self._shares: dict[
+            uuid.UUID, dict[str, ShareRole]
+        ] = {}  # note id -> username -> role
         self._lock = threading.Lock()
 
     def create(
@@ -240,6 +277,7 @@ class NoteStore:
     def delete(self, note_id: uuid.UUID) -> bool:
         """Remove the note; return False if it didn't exist."""
         with self._lock:
+            self._shares.pop(note_id, None)  # like ON DELETE CASCADE
             return self._notes.pop(note_id, None) is not None
 
     def list(
@@ -248,11 +286,13 @@ class NoteStore:
         q: str | None = None,
         tags: Iterable[str] = (),
         author: str | None = None,
+        visible_to: str | None = None,
         offset: int = 0,
         limit: int = 20,
     ) -> tuple[list[Note], int]:
         """Filter, sort and paginate. Returns (this page of notes, total number of matches).
 
+        - visible_to: only notes this username wrote or that are shared with them
         - author: exact username, case-insensitive
         - q: substring of title OR body, case-insensitive
         - tags: keep notes with AT LEAST ONE of them; most matching tags first
@@ -260,6 +300,13 @@ class NoteStore:
         """
         with self._lock:
             notes = list(self._notes.values())  # a snapshot; filter outside the lock
+            if visible_to is not None:
+                notes = [
+                    n
+                    for n in notes
+                    if n.author == visible_to
+                    or visible_to in self._shares.get(n.id, {})
+                ]
 
         if author is not None:
             wanted_author = author.lower()
@@ -285,3 +332,24 @@ class NoteStore:
             notes.sort(key=lambda n: (n.created_at, n.id), reverse=True)
 
         return notes[offset : offset + limit], len(notes)
+
+    # ---------- shares ----------
+
+    def share_role(self, note_id: uuid.UUID, username: str) -> ShareRole | None:
+        with self._lock:
+            return self._shares.get(note_id, {}).get(username)
+
+    def put_share(self, note_id: uuid.UUID, username: str, role: ShareRole) -> None:
+        with self._lock:
+            if note_id not in self._notes:
+                raise KeyError(note_id)
+            self._shares.setdefault(note_id, {})[username] = role
+
+    def delete_share(self, note_id: uuid.UUID, username: str) -> bool:
+        with self._lock:
+            return self._shares.get(note_id, {}).pop(username, None) is not None
+
+    def list_shares(self, note_id: uuid.UUID) -> builtins.list[Share]:
+        with self._lock:
+            shares = dict(self._shares.get(note_id, {}))
+        return [Share(name, role) for name, role in sorted(shares.items())]

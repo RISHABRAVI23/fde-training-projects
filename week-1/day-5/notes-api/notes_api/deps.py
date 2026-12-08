@@ -54,8 +54,9 @@ def get_note_store(session: Annotated[Session, Depends(get_session)]) -> NoteRep
 
 def get_note_service(
     notes: Annotated[NoteRepo, Depends(get_note_store)],
+    users: Annotated[UserRepo, Depends(get_user_store)],
 ) -> NoteService:
-    return NoteService(notes)
+    return NoteService(notes, users)
 
 
 @cache  # read the secret once; main.py's startup check has already made sure it exists

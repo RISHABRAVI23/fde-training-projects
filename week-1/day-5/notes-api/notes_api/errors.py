@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from notes_api.services import NoteNotFoundError
+from notes_api.services import NoteNotFoundError, UserNotFoundError
 
 
 class APIError(Exception):
@@ -59,8 +59,25 @@ async def handle_note_not_found(request: Request, exc: Exception) -> JSONRespons
     return error_response(404, "note_not_found", f"Note {exc.note_id} does not exist.")
 
 
-async def handle_not_author(request: Request, exc: Exception) -> JSONResponse:
-    return error_response(403, "not_author", "Only the author can edit this note.")
+async def handle_not_allowed(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(
+        403, "forbidden", "You don't have permission to do this to this note."
+    )
+
+
+async def handle_user_not_found(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, UserNotFoundError)
+    return error_response(
+        404, "user_not_found", f"User {exc.username!r} does not exist."
+    )
+
+
+async def handle_share_with_owner(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(
+        422,
+        "cannot_share_with_owner",
+        "The note's owner already has full access.",
+    )
 
 
 async def handle_validation_error(request: Request, exc: Exception) -> JSONResponse:

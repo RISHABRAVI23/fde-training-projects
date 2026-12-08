@@ -3,6 +3,7 @@
 JWT_SECRET must be set (at least 32 characters), or the app refuses to start.
 """
 
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -16,14 +17,21 @@ from notes_api.errors import (
     error_response,
     handle_api_error,
     handle_http_error,
-    handle_not_author,
+    handle_not_allowed,
     handle_note_not_found,
+    handle_share_with_owner,
     handle_unexpected_error,
+    handle_user_not_found,
     handle_validation_error,
 )
 from notes_api.routers import auth, notes
 from notes_api.security import load_jwt_secret
-from notes_api.services import NotAuthorError, NoteNotFoundError
+from notes_api.services import (
+    CannotShareWithOwnerError,
+    NotAllowedError,
+    NoteNotFoundError,
+    UserNotFoundError,
+)
 
 
 @asynccontextmanager
@@ -33,11 +41,33 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+def configure_audit_log() -> None:
+    """Make the admin audit lines (services.audit) actually appear.
+
+    Python's default level is WARNING and uvicorn only configures its own loggers, so
+    without this, audit.info(...) would be silently dropped when the app really runs.
+    """
+    audit = logging.getLogger("notes_api.audit")
+    audit.setLevel(logging.INFO)
+    if (
+        not audit.handlers
+    ):  # importing twice (tests, --reload) must not double every line
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+        )
+        audit.addHandler(handler)
+
+
+configure_audit_log()
+
 app = FastAPI(title="Notes API", version="1", lifespan=lifespan)
 
 app.add_exception_handler(APIError, handle_api_error)
 app.add_exception_handler(NoteNotFoundError, handle_note_not_found)
-app.add_exception_handler(NotAuthorError, handle_not_author)
+app.add_exception_handler(NotAllowedError, handle_not_allowed)
+app.add_exception_handler(UserNotFoundError, handle_user_not_found)
+app.add_exception_handler(CannotShareWithOwnerError, handle_share_with_owner)
 app.add_exception_handler(RequestValidationError, handle_validation_error)
 app.add_exception_handler(StarletteHTTPException, handle_http_error)
 app.add_exception_handler(Exception, handle_unexpected_error)

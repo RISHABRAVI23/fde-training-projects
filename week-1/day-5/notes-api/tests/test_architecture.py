@@ -94,7 +94,9 @@ def test_router_does_not_import_storage(path: Path) -> None:
     assert violations(source, "notes_api.routers", STORAGE) == []
 
 
-@pytest.mark.parametrize("name", ["services.py", "store.py", "security.py"])
+@pytest.mark.parametrize(
+    "name", ["services.py", "store.py", "security.py", "permissions.py"]
+)
 def test_inner_layers_import_no_web_or_storage(name: str) -> None:
     source = (PACKAGE / name).read_text(encoding="utf-8")
     assert violations(source, "notes_api", STORAGE + WEB) == []
