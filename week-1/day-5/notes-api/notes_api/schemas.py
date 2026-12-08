@@ -46,6 +46,28 @@ Username = Annotated[
     BeforeValidator(_lowercase),
     Field(pattern=r"^[a-z0-9_]{3,20}$"),
 ]
+
+
+def _email_shape(value: str) -> str:
+    # Deliberately simple: the only real proof an address works is a link the user clicks.
+    local, at, domain = value.partition("@")
+    if not at or not local or not domain or "@" in domain:
+        raise ValueError("must contain exactly one @ with text on both sides")
+    if any(ch.isspace() for ch in value):
+        raise ValueError("must not contain spaces")
+    return value
+
+
+Email = Annotated[
+    str,
+    BeforeValidator(_lowercase),
+    Field(max_length=254),
+    AfterValidator(_email_shape),
+]
+# Length-based policy (NIST): no composition rules. The max stops huge inputs burning Argon2 time.
+NewPassword = Annotated[str, Field(min_length=8, max_length=128)]
+# Login checks only the max: a too-short password should just fail like any wrong one (401).
+LoginPassword = Annotated[str, Field(min_length=1, max_length=128)]
 # The contract's timestamp format: "2026-11-28T10:15:00Z".
 # Convert to UTC FIRST: Postgres returns timestamps in the database session's time zone,
 # and writing "10:15+05:30" as "10:15:00Z" would be 5.5 hours wrong.
@@ -65,8 +87,15 @@ class _StrictInput(BaseModel):
 # ---------- input ----------
 
 
-class UserCreate(_StrictInput):
+class RegisterIn(_StrictInput):
+    email: Email
     username: Username
+    password: NewPassword
+
+
+class LoginIn(_StrictInput):
+    email: Email
+    password: LoginPassword
 
 
 class NoteCreate(_StrictInput):
@@ -92,10 +121,14 @@ class NoteUpdate(_StrictInput):
 # ---------- output ----------
 
 
-class UserOut(BaseModel):
-    id: uuid.UUID
-    username: str
-    created_at: Timestamp
+class MessageOut(BaseModel):
+    message: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int  # seconds
 
 
 class NoteOut(BaseModel):

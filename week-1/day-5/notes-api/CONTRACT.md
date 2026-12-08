@@ -3,14 +3,16 @@
 Version: v1    Base URL: http://127.0.0.1:8000
 
 **Access model:** notes are **public**: anyone can read them, with no identity needed. Only the note's
-**author** can edit or delete it. Writes identify the user with a secret user ID in the `X-User-Id` header (section 6).
+**author** can edit or delete it. Writes identify the user with an **access token** in the
+`Authorization: Bearer <token>` header, obtained from `POST /auth/login` (section 6).
+(Week 2 Day 2, phase 1. Sharing and private notes come in a later phase.)
 
 ## 1. The Note resource
 
 | Field | Type | Set by | Required on create? | Rules / limits |
 |---|---|---|---|---|
 | id | UUID string (uuid7) | server | n/a | uuid7: same size as uuid4, but starts with a timestamp, so sorting by id = sorting by creation time |
-| author | string (a username) | server, from the `X-User-Id` header of the request that created the note | n/a (sending it in the body → 422, as an unknown field) | never changes. The author's **user ID is never shown** in any note response. |
+| author | string (a username) | server, from the access token of the request that created the note | n/a (sending it in the body → 422, as an unknown field) | never changes. The author's **user ID is never shown** in any note response. |
 | title | string | client | yes | 1–75 characters; whitespace-only titles are rejected (422) |
 | body | string | client | no (defaults to `""`) | max 300 characters |
 | tags | list of strings | client | no (defaults to `[]`) | max 10 tags; each tag 1–30 characters, not whitespace-only; stored **lowercase**; duplicates removed after lowercasing (`["Work", "work"]` → `["work"]`), keeping the first occurrence's position |
@@ -32,23 +34,23 @@ Example note:
 
 ## 2. Endpoints
 
-| Endpoint | Needs `X-User-Id`? |
+| Endpoint | Needs an access token? |
 |---|---|
-| `POST /users` | no |
+| `POST /auth/register`, `POST /auth/login` | no |
 | `GET /notes`, `GET /notes/{id}` | no (public) |
 | `POST /notes` | yes |
 | `PATCH /notes/{id}`, `DELETE /notes/{id}` | yes, and it must be the note's author |
 
-**Order of checks** for requests that need the header (the first failing check decides the response):
+**Order of checks** for requests that need a token (the first failing check decides the response):
 413 / 415 → `401 unauthenticated` → `422 validation_error` → `404 note_not_found` → `403 not_author`.
 
 ### 2.1 Create a note
 `POST /notes`
-- Header: `X-User-Id` (required).
+- Header: `Authorization: Bearer <access token>` (required).
 - Request body: `title` (required), `body`, `tags`. Any other field is rejected (section 4).
 - Success: `201 Created`, header `Location: /notes/<id>`, body: the full note, with `author` = the caller's username.
 - Errors:
-  - `X-User-Id` missing, not a valid UUID, or not a known user → `401 unauthenticated`
+  - token missing, malformed, tampered, expired, or for an unknown user → `401 unauthenticated`
   - malformed JSON → `422 validation_error`
   - missing title, wrong type, too long, unknown field → `422 validation_error`
   - request body too large → `413 payload_too_large`
@@ -91,13 +93,13 @@ Example note:
 
 ### 2.4 Update a note
 `PATCH /notes/{id}`
-- Header: `X-User-Id` (required), and it must belong to the note's author.
+- Header: `Authorization: Bearer <access token>` (required), and it must belong to the note's author.
 - Request body: any of `title`, `body`, `tags`. Every field is optional. Fields that are left out are unchanged. Same rules as on create.
 - `tags`, when sent, **replaces** the whole list (`[]` clears it).
 - `updated_at` is set to the current time; `created_at` never changes.
 - Success: `200 OK`, body: the updated note.
 - Errors:
-  - `401 unauthenticated` (header missing, invalid or unknown)
+  - `401 unauthenticated` (token missing or invalid)
   - `403 not_author` (the note exists, but the caller isn't its author)
   - `404 note_not_found`
   - `422 validation_error`
@@ -106,24 +108,37 @@ Example note:
 
 ### 2.5 Delete a note
 `DELETE /notes/{id}`
-- Header: `X-User-Id` (required), and it must belong to the note's author.
+- Header: `Authorization: Bearer <access token>` (required), and it must belong to the note's author.
 - Success: `204 No Content`, no body.
 - Errors: `401 unauthenticated`, `403 not_author`, `404 note_not_found`, `422 validation_error` (bad id).
 - Deleting the same note again: `404 note_not_found`.
 
-### 2.6 Create a user
-`POST /users`
-- No header needed.
-- Request body: `{"username": "..."}`. Any other field is rejected.
-- Success: `201 Created`, body:
-  ```json
-  {"id": "0193a5c2-7b1e-7c3d-9f20-4e8a6b1c2d3f", "username": "rishab", "created_at": "2026-11-28T10:00:00Z"}
-  ```
-  **This is the only time the user ID is ever returned.** The client must store it: it is the user's secret.
-  No `Location` header, because there is no endpoint for reading a user.
+### 2.6 Register
+`POST /auth/register`
+- No token needed.
+- Request body: `{"email": "...", "username": "...", "password": "..."}`. Any other field is rejected.
+- Success: `202 Accepted`, body: `{"message": "If this email can be registered, the account is ready. Log in to continue."}`
+  - **The same response whether or not the email already has an account**, so the endpoint can't be used
+    to find out which emails are registered (threat model row 5, decision D7). If the email is taken,
+    nothing is created or changed.
 - Errors:
   - username taken (compared case-insensitively) → `409 username_taken`
-  - invalid username, missing field, unknown field, malformed JSON → `422 validation_error`
+    (usernames are public anyway: every note shows its author's)
+  - invalid email, username or password, missing field, unknown field, malformed JSON → `422 validation_error`
+  - `413` / `415`, as for notes
+
+### 2.7 Log in
+`POST /auth/login`
+- No token needed.
+- Request body: `{"email": "...", "password": "..."}`. Any other field is rejected.
+- Success: `200 OK`, body:
+  ```json
+  {"access_token": "<JWT>", "token_type": "bearer", "expires_in": 900}
+  ```
+- Errors:
+  - unknown email **or** wrong password → `401 invalid_credentials`, with **exactly the same body** in both cases
+    (and similar timing: an unknown email still runs a password-hash check)
+  - missing field, unknown field, malformed JSON → `422 validation_error`
   - `413` / `415`, as for notes
 
 ## 3. Errors
@@ -136,13 +151,14 @@ Every error, including validation errors, has this shape:
 
 | Status | code | When |
 |---|---|---|
-| 401 | `unauthenticated` | a write without a valid, known `X-User-Id` |
+| 401 | `unauthenticated` | a write without a valid access token |
+| 401 | `invalid_credentials` | `POST /auth/login` with an unknown email or a wrong password (same response for both) |
 | 403 | `not_author` | PATCH or DELETE on someone else's note |
 | 404 | `note_not_found` | no note with that id |
 | 404 | `not_found` | the path doesn't exist |
 | 405 | `method_not_allowed` | e.g. `PUT /notes/{id}` |
 | 413 | `payload_too_large` | request body over the size limit |
-| 409 | `username_taken` | `POST /users` with a username that already exists |
+| 409 | `username_taken` | `POST /auth/register` with a username that already exists |
 | 415 | `unsupported_media_type` | POST or PATCH with a Content-Type other than `application/json` |
 | 422 | `validation_error` | bad JSON, missing or invalid fields, unknown fields, bad query values |
 | 500 | `internal_error` | an unhandled server error (no internal details leaked) |
@@ -163,7 +179,7 @@ Request:
 ```
 POST /notes HTTP/1.1
 Content-Type: application/json
-X-User-Id: 0193a5c2-7b1e-7c3d-9f20-4e8a6b1c2d3f
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 {"title": "Buy milk", "body": "2 litres, Cow milk", "tags": ["Shopping", "home", "shopping"]}
 ```
@@ -183,7 +199,7 @@ Request:
 ```
 POST /notes HTTP/1.1
 Content-Type: application/json
-X-User-Id: 0193a5c2-7b1e-7c3d-9f20-4e8a6b1c2d3f
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 {"body": "no title here"}
 ```
@@ -201,7 +217,7 @@ Request (the caller is `priya`; the note's author is `rishab`):
 ```
 PATCH /notes/0193a5c3-1d2e-7f4a-8b5c-6d7e8f9a0b1c HTTP/1.1
 Content-Type: application/json
-X-User-Id: 0193a5c4-2e3f-7a5b-9c6d-7e8f9a0b1c2d
+Authorization: Bearer <priya's access token>
 
 {"title": "Hacked"}
 ```
@@ -218,24 +234,37 @@ Content-Type: application/json
 ### The User resource
 | Field | Type | Set by | Rules |
 |---|---|---|---|
-| id | UUID string (uuid7) | server | **secret**: returned once by `POST /users`, never shown anywhere else |
-| username | string | client | 3–20 characters: lowercase letters, digits and `_`. Input is lowercased first, so `Rishab` is stored as `rishab`. Unique. |
+| id | UUID string (uuid7) | server | internal. Appears only inside the user's own access token (`sub`). It is **no longer a credential**: knowing it proves nothing. |
+| email | string | client | contains exactly one `@` with text on both sides, at most 254 characters. Stored **lowercase**. Unique. Never shown in any response. |
+| username | string | client | 3–20 characters: lowercase letters, digits and `_`. Input is lowercased first, so `Rishab` is stored as `rishab`. Unique. Public (shown as note authors). |
+| password | string | client | 8–128 characters. Never stored: only its **Argon2id hash** is. |
+| role | `user` or `admin` | server | every new account is `user`. Never set from a request body. |
 | created_at | ISO 8601 UTC datetime string | server | |
 
-### How identification works
-- Every write (`POST /notes`, `PATCH`, `DELETE`) sends `X-User-Id: <the user's id>`.
-- The server looks up the user. Missing header, a value that isn't a UUID, or an unknown ID → `401 unauthenticated`.
-- The user ID works like an **API key**: knowing it proves who you are. It must stay secret, which is
-  why notes show the **username** and never the ID, and why there is no endpoint that lists users.
+### How authentication works
+1. `POST /auth/login` with email and password returns an **access token**: a JWT signed with HS256.
+2. Every write sends it: `Authorization: Bearer <token>`.
+3. The server checks, in this order: the header is `Bearer <token>` → the algorithm is HS256 (fixed by the
+   server, never read from the token) → the **signature** → `exp` (not expired) → `iss` and `aud`
+   (both `notes-api`) → the user in `sub` still exists. Any failure → `401 unauthenticated`.
+4. The token expires after **15 minutes** (decision D2). There is no refresh token yet, so the client
+   logs in again. (Refresh tokens come in phase 2.)
 
 ### Not supported (deliberately)
 - Renaming or deleting a user, or listing users. Authors therefore never change, and notes are never orphaned.
 
-### Known security limitations
-- **No passwords.** Anyone who learns a user's ID can act as that user.
-- An ID can't be rotated or revoked. A lost ID means that user's notes can never be edited again.
-- The ID travels in a header in plain text, so it is only safe over HTTPS (this local build uses plain HTTP).
-- Real authentication (passwords, login, expiring tokens) is out of scope for this build.
+### Known security limitations (phase 1)
+- An access token can't be revoked: a stolen one works until it expires (at most 15 minutes).
+- No login throttling yet (phase 4): passwords can be guessed at full speed, slowed only by Argon2id.
+- Emails are not verified (no email delivery yet). Two consequences:
+  - **Registration still reveals which emails exist**, through the username: register
+    `{victim@x, new_name}` (always 202), then `{other@y, new_name}`. A `409` means the first call created
+    an account, so the victim's email was free; a `202` means it was already registered.
+  - **Email squatting:** anyone can register someone else's unused email, and the real owner then
+    can't use it. Both are fixed by not creating a usable account until the email link is clicked
+    (with email delivery, Friday).
+- Tokens travel in a header in plain text, so they are only safe over HTTPS (this local build uses plain HTTP).
+- Users created before accounts existed have no password and can't log in.
 
 ---
 

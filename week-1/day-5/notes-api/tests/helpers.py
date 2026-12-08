@@ -8,6 +8,10 @@ TEST_DATABASE_URL = os.environ.get(
     "postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes_test",
 )
 
+# A test-only signing key (never used outside tests). 32+ characters, as the app requires.
+TEST_JWT_SECRET = "test-only-secret-never-use-in-production-0123456789"
+TEST_PASSWORD = "correct horse battery staple"
+
 
 def ticking_clock(start: datetime | None = None) -> Callable[[], datetime]:
     """A fake clock: each call returns one second later than the previous call."""

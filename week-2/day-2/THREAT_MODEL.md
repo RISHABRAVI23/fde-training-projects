@@ -86,7 +86,7 @@
 | D2 | Access token lifetime? | **15 minutes** | Limits a stolen token's use; refresh keeps users logged in. |
 | D3 | Refresh token lifetime, and the reuse grace window? | **14 days**, **30-second** grace window | Grace window stops network retries from logging users out. |
 | D4 | On refresh-token reuse: revoke the family or all sessions? | **The family** | Reuse proves one chain leaked, not the whole account. Logout-all and password reset revoke everything. |
-| D5 | What can an admin do with other users' notes? | **Delete (moderate), not read or edit** | Balances content control with privacy, as you argued earlier. Admin actions are logged. |
+| D5 | What can an admin do with other users' notes? | **Delete (moderate), not read or edit**. **Confirmed by Rishab, 2026-12-08** | Balances content control with privacy, as you argued earlier. Admin actions are logged. Phase 3 changes `can_edit` to match. |
 | D6 | Reset token lifetime? Sessions after a reset? | **30 minutes**, single-use; reset **revokes all sessions** | The user may be resetting because someone else got in. |
 | D7 | Signup with an existing email: what response? | **Same 202 "check your email" either way**; the real account email arrives only for new signups | Closes the enumeration hole `/owasp-check` found in the url-shortener. Costs a little usability. |
 
@@ -96,4 +96,9 @@
 - **30-second refresh grace window:** a thief who replays within it gets through.
 - **Access tokens can't be revoked:** a stolen one works for up to 15 minutes after logout.
 - **Hooks don't catch edits made through Bash:** the `.env` protection is a safety net, not a wall.
+- **Registration still reveals which emails exist (row 5 only partly closed).** Found after phase 1:
+  the username `409` is a second channel. Register `{victim@x, new_name}`, then `{other@y, new_name}`:
+  `409` means the victim's email was free, `202` means it was registered. It also allows **email
+  squatting**. A flaw in Claude's recommended design (D7 plus a 409 on usernames). Fix: don't create a
+  usable account until the email link is clicked (Friday). Tracked by an `xfail` test.
 - **Social login** may move to Saturday if the day runs long (allowed by the guide); its rows (11) stay in this model.

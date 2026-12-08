@@ -1,12 +1,11 @@
 """Dependencies: the database session, the stores, the caller's identity (401) and the validated JSON body (422).
 
 Why the body is read by a dependency instead of a normal FastAPI body parameter:
-FastAPI parses JSON *before* running dependencies, so "no X-User-Id + broken JSON" would give 422.
+FastAPI parses JSON *before* running dependencies, so "no token + broken JSON" would give 422.
 The contract says 401 must win. Reading the body in a dependency that depends on current_user
 means validation can only happen after authentication succeeded.
 """
 
-import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from functools import cache
 from typing import Annotated, TypeVar
@@ -18,7 +17,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
-from notes_api.services import NoteService
+from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret
+from notes_api.services import AuthService, NoteService
 from notes_api.store import NoteRepo, User, UserRepo
 from notes_api.store_pg import PgNoteStore, PgUserStore
 
@@ -58,26 +58,43 @@ def get_note_service(
     return NoteService(notes)
 
 
+@cache  # read the secret once; main.py's startup check has already made sure it exists
+def get_token_codec() -> TokenCodec:
+    return TokenCodec(load_jwt_secret())
+
+
+def get_auth_service(
+    users: Annotated[UserRepo, Depends(get_user_store)],
+    tokens: Annotated[TokenCodec, Depends(get_token_codec)],
+) -> AuthService:
+    return AuthService(users, tokens)
+
+
 # ---------- identity ----------
 
 
 def current_user(
-    users: Annotated[UserRepo, Depends(get_user_store)],
-    # FastAPI turns the name x_user_id into the header name "x-user-id" (headers ignore case)
-    x_user_id: Annotated[str | None, Header()] = None,
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    authorization: Annotated[str | None, Header()] = None,
 ) -> User:
-    if x_user_id is None:
-        raise APIError(401, "unauthenticated", "The X-User-Id header is required.")
-    try:
-        user_id = uuid.UUID(x_user_id)
-    except ValueError:
+    """The caller, from `Authorization: Bearer <token>`. Every failure is the same 401.
+
+    One message for all failures: telling an attacker *why* a token failed (expired vs
+    bad signature) helps them; the real reason is only useful in server logs.
+    """
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
         raise APIError(
-            401, "unauthenticated", "X-User-Id is not a valid user id."
+            401,
+            "unauthenticated",
+            "An 'Authorization: Bearer <token>' header is required.",
+        )
+    try:
+        return auth.user_for_token(token.strip())
+    except InvalidTokenError:
+        raise APIError(
+            401, "unauthenticated", "The access token is invalid or expired."
         ) from None
-    user = users.get(user_id)
-    if user is None:
-        raise APIError(401, "unauthenticated", "Unknown user.")
-    return user
 
 
 # ---------- the request body ----------

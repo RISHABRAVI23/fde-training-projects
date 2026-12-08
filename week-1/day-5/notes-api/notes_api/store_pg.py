@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from notes_api.db import NoteRow, NoteTagRow, TagRow, UserRow
 from notes_api.store import (
     Clock,
+    Credentials,
+    EmailTakenError,
     IdFactory,
     Note,
     User,
@@ -26,7 +28,8 @@ from notes_api.store import (
     utc_now,
 )
 
-USERNAME_UNIQUE = "users_username_key"  # the constraint name from the migration
+USERNAME_UNIQUE = "users_username_key"  # the constraint names from the migrations
+EMAIL_UNIQUE = "users_email_key"
 
 # EAGER LOADING: say up front which related rows we'll read, so SQLAlchemy fetches them in
 # batches instead of one query per note (lazy loading = the N+1 problem).
@@ -48,9 +51,21 @@ class PgUserStore:
         self._clock = clock
         self._new_id = new_id
 
-    def create(self, username: str) -> User:
+    def create(
+        self,
+        username: str,
+        *,
+        email: str | None = None,
+        password_hash: str | None = None,
+    ) -> User:
         row = UserRow(
-            id=self._new_id(), username=username.lower(), created_at=self._clock()
+            id=self._new_id(),
+            username=username.lower(),
+            email=None if email is None else email.lower(),
+            password_hash=password_hash,
+            # set here, not left to the server default, so the row has it without a re-read
+            role="user",
+            created_at=self._clock(),
         )
         self._session.add(row)
         try:
@@ -61,14 +76,25 @@ class PgUserStore:
             self._session.rollback()
             # psycopg puts the violated constraint's name in e.orig.diag
             diag = getattr(e.orig, "diag", None)
-            if diag is not None and diag.constraint_name == USERNAME_UNIQUE:
+            name = None if diag is None else diag.constraint_name
+            if name == USERNAME_UNIQUE:
                 raise UsernameTakenError(username) from None
+            if name == EMAIL_UNIQUE:
+                raise EmailTakenError(email) from None
             raise  # any other integrity error is a real bug: don't hide it
         return _user(row)
 
     def get(self, user_id: uuid.UUID) -> User | None:
         row = self._session.get(UserRow, user_id)
         return None if row is None else _user(row)
+
+    def get_credentials(self, email: str) -> Credentials | None:
+        row = self._session.scalar(
+            select(UserRow).where(UserRow.email == email.lower())
+        )
+        if row is None or row.password_hash is None:
+            return None
+        return Credentials(_user(row), row.password_hash)
 
 
 class PgNoteStore:
@@ -247,7 +273,9 @@ class PgNoteStore:
 
 
 def _user(row: UserRow) -> User:
-    return User(id=row.id, username=row.username, created_at=row.created_at)
+    return User(
+        id=row.id, username=row.username, created_at=row.created_at, role=row.role
+    )
 
 
 def _tag_names(row: NoteRow) -> list[str]:

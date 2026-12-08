@@ -18,10 +18,16 @@ pass against Postgres without modification.
    ```
 
 ## Run
+The app **refuses to start** without `JWT_SECRET` (the key that signs access tokens, at least 32
+characters). Nothing loads a `.env` file automatically, so set it in the terminal first:
 ```
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # prints a new random secret
+export JWT_SECRET='<paste it here>'                             # Git Bash; lasts for this terminal only
 uvicorn notes_api.main:app --reload
 SQL_ECHO=1 uvicorn notes_api.main:app --reload     # also print every SQL statement
 ```
+Changing `JWT_SECRET` logs everyone out: tokens signed with the old one stop working.
+Tests don't need it: they set their own test-only secret.
 - Database: `DATABASE_URL` (default `postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes`).
 - Interactive docs: http://127.0.0.1:8000/docs. Data now **survives restarts**.
 

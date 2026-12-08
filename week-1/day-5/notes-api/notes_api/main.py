@@ -1,6 +1,10 @@
-"""The FastAPI app: middleware, error handlers and routers. Run with:  uvicorn notes_api.main:app --reload"""
+"""The FastAPI app: middleware, error handlers and routers. Run with:  uvicorn notes_api.main:app --reload
 
-from collections.abc import Awaitable, Callable
+JWT_SECRET must be set (at least 32 characters), or the app refuses to start.
+"""
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -17,10 +21,19 @@ from notes_api.errors import (
     handle_unexpected_error,
     handle_validation_error,
 )
-from notes_api.routers import notes, users
+from notes_api.routers import auth, notes
+from notes_api.security import load_jwt_secret
 from notes_api.services import NotAuthorError, NoteNotFoundError
 
-app = FastAPI(title="Notes API", version="1")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Fail at STARTUP, loudly, rather than on the first login (or worse, with a default secret).
+    load_jwt_secret()
+    yield
+
+
+app = FastAPI(title="Notes API", version="1", lifespan=lifespan)
 
 app.add_exception_handler(APIError, handle_api_error)
 app.add_exception_handler(NoteNotFoundError, handle_note_not_found)
@@ -34,7 +47,7 @@ app.add_exception_handler(Exception, handle_unexpected_error)
 
 
 def _is_api_path(path: str) -> bool:
-    return path in {"/users", "/notes"} or path.startswith("/notes/")
+    return path == "/notes" or path.startswith(("/notes/", "/auth/"))
 
 
 @app.middleware("http")
@@ -61,5 +74,5 @@ async def request_checks(
 
 # ---------- routes ----------
 
-app.include_router(users.router)
+app.include_router(auth.router)
 app.include_router(notes.router)
