@@ -154,3 +154,32 @@ class NoteRow(Base):
         cascade="all, delete-orphan",  # removing a link from the list deletes its row
         passive_deletes=True,  # let ON DELETE CASCADE in the database remove links
     )
+
+
+class RefreshTokenRow(Base):
+    """One refresh token. Only its SHA-256 hash is stored, never the token itself.
+
+    A FAMILY is every token descended from one login (one device): rotation keeps the
+    family_id, and revoking a family logs that one device out.
+    """
+
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        Index(None, "user_id"),  # "log out everywhere"
+        Index(None, "family_id"),  # "revoke this family"
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    family_id: Mapped[uuid.UUID]
+    token_hash: Mapped[str] = mapped_column(unique=True)  # hex SHA-256
+    created_at: Mapped[datetime]
+    expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]  # set when it was exchanged for a new one
+    # the token issued in exchange (the grace window needs to find it)
+    replaced_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("refresh_tokens.id", ondelete="SET NULL")
+    )
+    revoked_at: Mapped[datetime | None]

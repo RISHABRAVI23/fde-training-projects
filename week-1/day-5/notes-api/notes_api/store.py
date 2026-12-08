@@ -57,9 +57,50 @@ class EmailTakenError(Exception):
     """An account with this email (compared case-insensitively) already exists."""
 
 
+@dataclass(frozen=True)
+class RefreshToken:
+    """A stored refresh token (its hash lives only in the database, never here)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    family_id: uuid.UUID
+    created_at: datetime
+    expires_at: datetime
+    used_at: datetime | None
+    replaced_by: uuid.UUID | None
+    revoked_at: datetime | None
+
+
 # ---------- the store "shapes" the routes depend on ----------
 # Both the in-memory stores below and the Postgres stores (store_pg.py) match these,
 # so routes can use either. A type checker (mypy) checks the match: nothing inherits from them.
+
+
+class RefreshTokenRepo(Protocol):
+    """Unlike the other stores, these methods do NOT commit: a rotation is several writes
+    that must succeed or fail together, so the caller calls commit() once at the end."""
+
+    def add(
+        self,
+        *,
+        user_id: uuid.UUID,
+        family_id: uuid.UUID,
+        token_hash: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> RefreshToken: ...
+    def find_for_update(self, token_hash: str) -> RefreshToken | None:
+        """Find by hash and LOCK the row until commit, so two concurrent refreshes queue up."""
+        ...
+
+    def get(self, token_id: uuid.UUID) -> RefreshToken | None: ...
+    def mark_used(
+        self, token_id: uuid.UUID, *, used_at: datetime, replaced_by: uuid.UUID
+    ) -> None: ...
+    def revoke(self, token_id: uuid.UUID, *, at: datetime) -> None: ...
+    def revoke_family(self, family_id: uuid.UUID, *, at: datetime) -> None: ...
+    def revoke_user(self, user_id: uuid.UUID, *, at: datetime) -> None: ...
+    def commit(self) -> None: ...
 
 
 class UserRepo(Protocol):

@@ -17,10 +17,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
-from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret
+from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
 from notes_api.services import AuthService, NoteService
-from notes_api.store import NoteRepo, User, UserRepo
-from notes_api.store_pg import PgNoteStore, PgUserStore
+from notes_api.store import Clock, NoteRepo, RefreshTokenRepo, User, UserRepo
+from notes_api.store_pg import PgNoteStore, PgRefreshTokenStore, PgUserStore
 
 MAX_BODY_BYTES = 4096
 
@@ -63,11 +63,24 @@ def get_token_codec() -> TokenCodec:
     return TokenCodec(load_jwt_secret())
 
 
+def get_refresh_token_store(
+    session: Annotated[Session, Depends(get_session)],
+) -> RefreshTokenRepo:
+    return PgRefreshTokenStore(session)
+
+
+def get_clock() -> Clock:
+    """The clock for refresh-token times. Tests swap it for one they can move forward."""
+    return now
+
+
 def get_auth_service(
     users: Annotated[UserRepo, Depends(get_user_store)],
     tokens: Annotated[TokenCodec, Depends(get_token_codec)],
+    refresh_tokens: Annotated[RefreshTokenRepo, Depends(get_refresh_token_store)],
+    clock: Annotated[Clock, Depends(get_clock)],
 ) -> AuthService:
-    return AuthService(users, tokens)
+    return AuthService(users, tokens, refresh_tokens, clock)
 
 
 # ---------- identity ----------

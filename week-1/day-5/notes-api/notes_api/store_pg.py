@@ -10,19 +10,21 @@ Values passed in are assumed to be validated already (schemas.py).
 import builtins
 import uuid
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
-from sqlalchemy import ColumnElement, delete, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from notes_api.db import NoteRow, NoteTagRow, TagRow, UserRow
+from notes_api.db import NoteRow, NoteTagRow, RefreshTokenRow, TagRow, UserRow
 from notes_api.store import (
     Clock,
     Credentials,
     EmailTakenError,
     IdFactory,
     Note,
+    RefreshToken,
     User,
     UsernameTakenError,
     utc_now,
@@ -95,6 +97,82 @@ class PgUserStore:
         if row is None or row.password_hash is None:
             return None
         return Credentials(_user(row), row.password_hash)
+
+
+class PgRefreshTokenStore:
+    """Refresh tokens. Writes are NOT committed here: the caller calls commit() once,
+    so a rotation (mark old used + add new) is all-or-nothing."""
+
+    def __init__(self, session: Session, new_id: IdFactory = uuid.uuid7) -> None:
+        self._session = session
+        self._new_id = new_id
+
+    def add(
+        self,
+        *,
+        user_id: uuid.UUID,
+        family_id: uuid.UUID,
+        token_hash: str,
+        created_at: datetime,
+        expires_at: datetime,
+    ) -> RefreshToken:
+        row = RefreshTokenRow(
+            id=self._new_id(),
+            user_id=user_id,
+            family_id=family_id,
+            token_hash=token_hash,
+            created_at=created_at,
+            expires_at=expires_at,
+        )
+        self._session.add(row)
+        self._session.flush()  # send the INSERT now (still uncommitted) so row.id is usable
+        return _refresh_token(row)
+
+    def find_for_update(self, token_hash: str) -> RefreshToken | None:
+        # FOR UPDATE: a second refresh with the same token waits here until the first commits,
+        # then sees used_at already set, instead of both rotating the same token.
+        row = self._session.scalar(
+            select(RefreshTokenRow)
+            .where(RefreshTokenRow.token_hash == token_hash)
+            .with_for_update()
+            # re-read the row even if this session already holds a copy, so a value
+            # changed by another request while we waited for the lock isn't missed
+            .execution_options(populate_existing=True)
+        )
+        return None if row is None else _refresh_token(row)
+
+    def get(self, token_id: uuid.UUID) -> RefreshToken | None:
+        row = self._session.get(RefreshTokenRow, token_id)
+        return None if row is None else _refresh_token(row)
+
+    def mark_used(
+        self, token_id: uuid.UUID, *, used_at: datetime, replaced_by: uuid.UUID
+    ) -> None:
+        self._session.execute(
+            update(RefreshTokenRow)
+            .where(RefreshTokenRow.id == token_id)
+            .values(used_at=used_at, replaced_by=replaced_by)
+        )
+
+    def revoke(self, token_id: uuid.UUID, *, at: datetime) -> None:
+        self._revoke_where(RefreshTokenRow.id == token_id, at)
+
+    def revoke_family(self, family_id: uuid.UUID, *, at: datetime) -> None:
+        self._revoke_where(RefreshTokenRow.family_id == family_id, at)
+
+    def revoke_user(self, user_id: uuid.UUID, *, at: datetime) -> None:
+        self._revoke_where(RefreshTokenRow.user_id == user_id, at)
+
+    def commit(self) -> None:
+        self._session.commit()
+
+    def _revoke_where(self, condition: ColumnElement[bool], at: datetime) -> None:
+        # only tokens not already revoked, so the FIRST revocation time is kept
+        self._session.execute(
+            update(RefreshTokenRow)
+            .where(condition, RefreshTokenRow.revoked_at.is_(None))
+            .values(revoked_at=at)
+        )
 
 
 class PgNoteStore:
@@ -275,6 +353,19 @@ class PgNoteStore:
 def _user(row: UserRow) -> User:
     return User(
         id=row.id, username=row.username, created_at=row.created_at, role=row.role
+    )
+
+
+def _refresh_token(row: RefreshTokenRow) -> RefreshToken:
+    return RefreshToken(
+        id=row.id,
+        user_id=row.user_id,
+        family_id=row.family_id,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+        used_at=row.used_at,
+        replaced_by=row.replaced_by,
+        revoked_at=row.revoked_at,
     )
 
 

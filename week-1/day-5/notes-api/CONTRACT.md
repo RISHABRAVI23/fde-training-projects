@@ -37,6 +37,8 @@ Example note:
 | Endpoint | Needs an access token? |
 |---|---|
 | `POST /auth/register`, `POST /auth/login` | no |
+| `POST /auth/refresh`, `POST /auth/logout` | no (they use the refresh-token **cookie** instead) |
+| `POST /auth/logout-all` | yes |
 | `GET /notes`, `GET /notes/{id}` | no (public) |
 | `POST /notes` | yes |
 | `PATCH /notes/{id}`, `DELETE /notes/{id}` | yes, and it must be the note's author |
@@ -135,11 +137,43 @@ Example note:
   ```json
   {"access_token": "<JWT>", "token_type": "bearer", "expires_in": 900}
   ```
+  plus a **refresh-token cookie** (section 6), which starts a new token family (one login on one device):
+  ```
+  Set-Cookie: refresh_token=<random>; HttpOnly; Secure; SameSite=Strict; Path=/auth; Max-Age=1209600
+  ```
 - Errors:
   - unknown email **or** wrong password → `401 invalid_credentials`, with **exactly the same body** in both cases
     (and similar timing: an unknown email still runs a password-hash check)
   - missing field, unknown field, malformed JSON → `422 validation_error`
   - `413` / `415`, as for notes
+
+### 2.8 Refresh the access token
+`POST /auth/refresh`
+- No access token needed: the browser sends the `refresh_token` cookie by itself.
+- Request body: `{}`. The `Content-Type` must be `application/json` (part of the CSRF defence, see
+  `docs/decisions/0001-token-storage.md`). The body itself is ignored.
+- Success: `200 OK`, the same body as login (a new access token) and a **new** `refresh_token` cookie.
+  The old refresh token is now used up.
+- Errors: `401 invalid_refresh_token` for **every** failure (no cookie, unknown, expired, revoked, or reused),
+  and the response clears the cookie. Reuse more than **30 seconds** after the token was first used also
+  **revokes its whole family**: every device that logged in with that same login must log in again.
+- A token reused **within 30 seconds** is treated as a network retry: it succeeds, and the replacement
+  issued the first time is cancelled.
+
+### 2.9 Log out (this device)
+`POST /auth/logout`
+- No access token needed (so a user whose access token has expired can still log out).
+- Request body: `{}` with `Content-Type: application/json`.
+- Revokes the family of the `refresh_token` cookie, if there is one, and clears the cookie.
+- Always `204 No Content`, even with no cookie or an unknown one: logging out twice is not an error.
+
+### 2.10 Log out everywhere
+`POST /auth/logout-all`
+- Header: `Authorization: Bearer <access token>` (required).
+- Request body: `{}` with `Content-Type: application/json`.
+- Revokes **every** refresh token of the user (every device) and clears this device's cookie.
+- Success: `204 No Content`. Errors: `401 unauthenticated`.
+- Access tokens already issued keep working until they expire (at most 15 minutes).
 
 ## 3. Errors
 
@@ -153,6 +187,7 @@ Every error, including validation errors, has this shape:
 |---|---|---|
 | 401 | `unauthenticated` | a write without a valid access token |
 | 401 | `invalid_credentials` | `POST /auth/login` with an unknown email or a wrong password (same response for both) |
+| 401 | `invalid_refresh_token` | `POST /auth/refresh` without a usable refresh-token cookie (same response for every reason) |
 | 403 | `not_author` | PATCH or DELETE on someone else's note |
 | 404 | `note_not_found` | no note with that id |
 | 404 | `not_found` | the path doesn't exist |
@@ -247,14 +282,25 @@ Content-Type: application/json
 3. The server checks, in this order: the header is `Bearer <token>` → the algorithm is HS256 (fixed by the
    server, never read from the token) → the **signature** → `exp` (not expired) → `iss` and `aud`
    (both `notes-api`) → the user in `sub` still exists. Any failure → `401 unauthenticated`.
-4. The token expires after **15 minutes** (decision D2). There is no refresh token yet, so the client
-   logs in again. (Refresh tokens come in phase 2.)
+4. The token expires after **15 minutes** (decision D2). The client then calls `POST /auth/refresh`.
+
+### Refresh tokens
+- 32 random bytes (`secrets.token_urlsafe(32)`), sent only in the `refresh_token` cookie
+  (`HttpOnly; Secure; SameSite=Strict; Path=/auth`), never in a response body.
+- The server stores only their **SHA-256 hash**.
+- Each one lasts **14 days** and works **once** (rotation). A **family** is every token descended from
+  one login; revoking a family logs out that one device.
+- Where the frontend keeps each token, and why: `docs/decisions/0001-token-storage.md`.
 
 ### Not supported (deliberately)
 - Renaming or deleting a user, or listing users. Authors therefore never change, and notes are never orphaned.
 
-### Known security limitations (phase 1)
-- An access token can't be revoked: a stolen one works until it expires (at most 15 minutes).
+### Known security limitations (phases 1 and 2)
+- An access token can't be revoked: a stolen one works until it expires (at most 15 minutes),
+  even after logout or logout-all.
+- A thief who uses a stolen refresh token within 30 seconds of the real client gets through (the grace window).
+- No absolute session limit: each refresh grants another 14 days, so an active user stays logged in indefinitely.
+- Used and revoked refresh-token rows are never deleted yet (a clean-up job comes with background jobs).
 - No login throttling yet (phase 4): passwords can be guessed at full speed, slowed only by Argon2id.
 - Emails are not verified (no email delivery yet). Two consequences:
   - **Registration still reveals which emails exist**, through the username: register

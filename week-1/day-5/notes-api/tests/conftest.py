@@ -8,6 +8,7 @@ from fastapi import Depends
 from fastapi.testclient import TestClient
 from notes_api.db import make_engine, make_session_factory
 from notes_api.deps import (
+    get_clock,
     get_note_store,
     get_session,
     get_token_codec,
@@ -24,6 +25,7 @@ from tests.helpers import (
     TEST_DATABASE_URL,
     TEST_JWT_SECRET,
     TEST_PASSWORD,
+    MovableClock,
     ticking_clock,
 )
 
@@ -39,7 +41,10 @@ def engine() -> Iterator[Engine]:
 def empty_database(eng: Engine) -> None:
     with eng.begin() as conn:
         conn.execute(
-            text("TRUNCATE note_tags, notes, tags, users RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE refresh_tokens, note_tags, notes, tags, users"
+                " RESTART IDENTITY CASCADE"
+            )
         )
 
 
@@ -52,7 +57,15 @@ def session(engine: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture
-def client(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def clock() -> MovableClock:
+    """The refresh-token clock. Request this fixture to move time forward in a test."""
+    return MovableClock()
+
+
+@pytest.fixture
+def client(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, clock: MovableClock
+) -> Iterator[TestClient]:
     """The real app, talking to an EMPTY notes_test database through the Postgres stores."""
     # The app checks JWT_SECRET at startup; monkeypatch undoes this after the test.
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
@@ -75,6 +88,7 @@ def client(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     app.dependency_overrides[get_user_store] = test_user_store
     app.dependency_overrides[get_note_store] = test_note_store
     app.dependency_overrides[get_token_codec] = lambda: TokenCodec(TEST_JWT_SECRET)
+    app.dependency_overrides[get_clock] = lambda: clock
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()  # undo the swap, even if the test failed
