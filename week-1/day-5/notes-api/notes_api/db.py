@@ -156,6 +156,30 @@ class NoteRow(Base):
     )
 
 
+class NoteShareRow(Base):
+    """One row = "this note is shared with this user, as viewer or editor".
+
+    The owner is NOT stored here: ownership is notes.author_id.
+    """
+
+    __tablename__ = "note_shares"
+    __table_args__ = (
+        CheckConstraint("role IN ('viewer', 'editor')", name="role_values"),
+        # the PK starts with note_id; this index serves "notes shared with user X" (the list)
+        Index(None, "user_id"),
+    )
+
+    note_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    role: Mapped[str]
+
+    user: Mapped[UserRow] = relationship()
+
+
 class RefreshTokenRow(Base):
     """One refresh token. Only its SHA-256 hash is stored, never the token itself.
 

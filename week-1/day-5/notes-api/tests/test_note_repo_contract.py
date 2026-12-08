@@ -8,7 +8,7 @@ import uuid
 from typing import Protocol
 
 import pytest
-from notes_api.store import Clock, IdFactory, Note, NoteRepo, NoteStore
+from notes_api.store import Clock, IdFactory, Note, NoteRepo, NoteStore, Share
 from notes_api.store_pg import PgNoteStore, PgUserStore
 
 from tests.helpers import frozen_clock, ticking_clock
@@ -22,7 +22,7 @@ class MakeRepo(Protocol):
 
 @pytest.fixture(params=["memory", "postgres"])
 def make_repo(request: pytest.FixtureRequest) -> MakeRepo:
-    """Builds an empty repo in which the authors "rishab" and "priya" are valid."""
+    """Builds an empty repo in which the users "rishab", "priya" and "sam" exist."""
     kind: str = request.param
 
     def make(clock: Clock | None = None, new_id: IdFactory = uuid.uuid7) -> NoteRepo:
@@ -34,6 +34,7 @@ def make_repo(request: pytest.FixtureRequest) -> MakeRepo:
         users = PgUserStore(session)
         users.create("rishab")
         users.create("priya")
+        users.create("sam")
         return PgNoteStore(session, clock=clock, new_id=new_id)
 
     return make
@@ -242,3 +243,75 @@ def test_list_filters_must_all_match(repo: NoteRepo) -> None:
         "rishab",
         ("home",),
     )
+
+
+# ---------- shares ----------
+
+
+def test_a_new_note_has_no_shares(repo: NoteRepo) -> None:
+    note = add(repo)
+    assert repo.share_role(note.id, "priya") is None
+    assert repo.list_shares(note.id) == []
+
+
+def test_put_share_adds_then_changes_the_role(repo: NoteRepo) -> None:
+    note = add(repo)
+    repo.put_share(note.id, "priya", "viewer")
+    assert repo.share_role(note.id, "priya") == "viewer"
+    repo.put_share(note.id, "priya", "editor")  # same user again: role changes
+    assert repo.share_role(note.id, "priya") == "editor"
+    assert repo.list_shares(note.id) == [Share("priya", "editor")]
+
+
+def test_list_shares_is_sorted_by_username(repo: NoteRepo) -> None:
+    note = add(repo)
+    repo.put_share(note.id, "sam", "viewer")
+    repo.put_share(note.id, "priya", "editor")
+    assert repo.list_shares(note.id) == [
+        Share("priya", "editor"),
+        Share("sam", "viewer"),
+    ]
+
+
+def test_shares_belong_to_one_note(repo: NoteRepo) -> None:
+    shared, other = add(repo, "shared"), add(repo, "other")
+    repo.put_share(shared.id, "priya", "viewer")
+    assert repo.share_role(other.id, "priya") is None
+
+
+def test_delete_share_reports_whether_there_was_one(repo: NoteRepo) -> None:
+    note = add(repo)
+    repo.put_share(note.id, "priya", "viewer")
+    assert repo.delete_share(note.id, "priya") is True
+    assert repo.share_role(note.id, "priya") is None
+    assert repo.delete_share(note.id, "priya") is False
+
+
+def test_deleting_a_note_removes_its_shares(repo: NoteRepo) -> None:
+    note = add(repo)
+    repo.put_share(note.id, "priya", "viewer")
+    repo.delete(note.id)
+    assert repo.list_shares(note.id) == []
+    assert repo.list(visible_to="priya") == ([], 0)
+
+
+def test_list_visible_to_is_own_notes_plus_shared_ones(repo: NoteRepo) -> None:
+    add(repo, "rishab private", author="rishab")
+    shared = add(repo, "rishab shared", author="rishab")
+    add(repo, "priya own", author="priya")
+    add(repo, "sam private", author="sam")
+    repo.put_share(shared.id, "priya", "viewer")
+
+    page, total = repo.list(visible_to="priya")
+    assert (titles(page), total) == (["priya own", "rishab shared"], 2)
+    assert titles(repo.list(visible_to="sam")[0]) == ["sam private"]
+
+
+def test_list_visible_to_combines_with_other_filters(repo: NoteRepo) -> None:
+    shared = add(repo, "milk", author="rishab")
+    add(repo, "milk", author="priya")
+    add(repo, "milk", author="sam")  # not visible to priya
+    repo.put_share(shared.id, "priya", "editor")
+    page, total = repo.list(visible_to="priya", author="rishab", q="milk")
+    assert (titles(page), total) == (["milk"], 1)
+    assert page[0].author == "rishab"

@@ -32,11 +32,24 @@ Tests don't need it: they set their own test-only secret.
 - Interactive docs: http://127.0.0.1:8000/docs. Data now **survives restarts**.
 
 ## Try it
+Easiest in http://127.0.0.1:8000/docs. With curl (Git Bash):
 ```
-curl.exe -s -X POST http://127.0.0.1:8000/users -H "Content-Type: application/json" -d "{\"username\": \"rishab\"}"
-curl.exe -s -X POST http://127.0.0.1:8000/notes -H "Content-Type: application/json" -H "X-User-Id: <id from above>" -d "{\"title\": \"Buy milk\", \"tags\": [\"home\"]}"
-curl.exe -s "http://127.0.0.1:8000/notes?tag=home"
+curl -s -X POST http://127.0.0.1:8000/auth/register -H "Content-Type: application/json"   -d '{"email": "rishab@example.com", "username": "rishab", "password": "a long password"}'
+curl -s -X POST http://127.0.0.1:8000/auth/login -H "Content-Type: application/json"   -d '{"email": "rishab@example.com", "password": "a long password"}'      # copy access_token
+TOKEN='<access_token from above>'
+curl -s -X POST http://127.0.0.1:8000/notes -H "Content-Type: application/json"   -H "Authorization: Bearer $TOKEN" -d '{"title": "Buy milk", "tags": ["home"]}'
+curl -s "http://127.0.0.1:8000/notes?tag=home" -H "Authorization: Bearer $TOKEN"
 ```
+Every `/notes` route needs the token: notes are private to their owner and the users they're shared with.
+
+## Making an admin
+No API route can change a role (threat model row 12), so an admin is made in the database:
+```
+docker compose exec db psql -U app -d notes -c "UPDATE users SET role = 'admin' WHERE username = 'rishab';"
+```
+(run from `day-5`; `role = 'user'` undoes it). It takes effect on that user's next request.
+An admin can **delete** any note by id, but can't read, list or edit other people's notes (decision D5).
+Each admin delete is logged to the `notes_api.audit` logger with ids only.
 
 ## Test
 ```
@@ -57,12 +70,14 @@ and empty every table before each test; they never touch `notes`.
 ## Layout
 | File | Role |
 |---|---|
-| `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, junction `note_tags`) |
+| `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, `note_tags`, `note_shares`, `refresh_tokens`) |
 | `notes_api/store_pg.py` | the Postgres stores: same methods as the in-memory ones, eager loading, ILIKE escaping, upserted tags |
 | `notes_api/store.py` | the `User`/`Note` dataclasses, the `UserRepo`/`NoteRepo` Protocols, the original in-memory stores |
 | `notes_api/deps.py` | one session per request, the stores, `current_user` (401), validated body (after auth) |
-| `notes_api/routers/` | the HTTP routes, one router per resource (`users.py`, `notes.py`) |
-| `notes_api/services.py` | the rules about notes (not found, only the author may edit); no HTTP, no SQLAlchemy |
+| `notes_api/routers/` | the HTTP routes (`auth.py`, `notes.py` including the share routes) |
+| `notes_api/permissions.py` | who may read, edit, delete or share a note: pure functions, the table in CONTRACT.md |
+| `notes_api/services.py` | the rules about notes and accounts, including 404-vs-403 (D1); no HTTP, no SQLAlchemy |
+| `notes_api/security.py` | password hashing, access tokens (JWT), refresh-token helpers |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |
 | `migrations/` | Alembic: `env.py` reads `DATABASE_URL`; `versions/` holds the migrations |
 | `tests/test_query_count.py` | the **N+1 guard**: listing must take the same number of queries for 5 or 20 notes |

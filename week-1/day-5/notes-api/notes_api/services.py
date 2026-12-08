@@ -1,12 +1,13 @@
 """The service layer: the app's rules about notes and accounts. No FastAPI, HTTP or SQLAlchemy here."""
 
 import builtins
+import logging
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from notes_api import security
+from notes_api import permissions, security
 from notes_api.store import (
     Clock,
     EmailTakenError,
@@ -14,9 +15,14 @@ from notes_api.store import (
     NoteRepo,
     RefreshToken,
     RefreshTokenRepo,
+    Share,
+    ShareRole,
     User,
     UserRepo,
 )
+
+# A separate logger, so admin actions can be routed or kept apart from ordinary logs.
+audit = logging.getLogger("notes_api.audit")
 
 
 class InvalidCredentialsError(Exception):
@@ -50,7 +56,9 @@ class AuthService:
         """Create an account. A taken email is NOT an error to the caller (threat model D7).
 
         The hash is computed FIRST, so "email taken" and "new account" take the same time.
-        A taken username still raises UsernameTakenError: usernames are public anyway.
+        A taken username still raises UsernameTakenError, which reveals that the username
+        exists. Since phase 3 notes are private, so this 409 (and user_not_found when sharing)
+        is how usernames leak; accepted, see CONTRACT.md "Known security limitations".
         """
         password_hash = security.hash_password(password)
         try:
@@ -153,29 +161,44 @@ class AuthService:
 
 
 class NoteNotFoundError(Exception):
+    """The note doesn't exist, OR the caller isn't allowed to know it exists (D1)."""
+
     def __init__(self, note_id: uuid.UUID) -> None:
         super().__init__(note_id)
         self.note_id = note_id
 
 
-class NotAuthorError(Exception):
-    """Only a note's author may change or delete it."""
+class NotAllowedError(Exception):
+    """The caller can see the note but may not do this to it (403)."""
+
+
+class UserNotFoundError(Exception):
+    def __init__(self, username: str) -> None:
+        super().__init__(username)
+        self.username = username
+
+
+class CannotShareWithOwnerError(Exception):
+    """The owner already has full access; a share for them would mean nothing."""
+
+
+Check = Callable[[User, str, ShareRole | None], bool]
 
 
 class NoteService:
-    def __init__(self, notes: NoteRepo) -> None:
+    """Every method that touches an existing note goes through _authorize (deny by default)."""
+
+    def __init__(self, notes: NoteRepo, users: UserRepo) -> None:
         self._notes = notes
+        self._users = users
 
     def create(self, user: User, *, title: str, body: str, tags: Iterable[str]) -> Note:
         return self._notes.create(
             author=user.username, title=title, body=body, tags=tags
         )
 
-    def get(self, note_id: uuid.UUID) -> Note:
-        note = self._notes.get(note_id)
-        if note is None:
-            raise NoteNotFoundError(note_id)
-        return note
+    def get(self, note_id: uuid.UUID, user: User) -> Note:
+        return self._authorize(note_id, user, permissions.can_read)
 
     def update(
         self,
@@ -186,7 +209,7 @@ class NoteService:
         body: str | None = None,
         tags: Iterable[str] | None = None,
     ) -> Note:
-        self._get_own(note_id, user)
+        self._authorize(note_id, user, permissions.can_edit)
         try:
             return self._notes.update(note_id, title=title, body=body, tags=tags)
         except KeyError:
@@ -194,11 +217,16 @@ class NoteService:
             raise NoteNotFoundError(note_id) from None
 
     def delete(self, note_id: uuid.UUID, user: User) -> None:
-        self._get_own(note_id, user)
-        self._notes.delete(note_id)
+        note = self._authorize(note_id, user, permissions.can_delete)
+        deleted = self._notes.delete(note_id)
+        if deleted and not permissions.is_owner(user, note.author):
+            # only an admin gets here (moderation). Ids only: never the note's content.
+            # Logged AFTER the delete, so a delete that lost a race isn't recorded as done.
+            audit.info("admin_deleted_note admin_id=%s note_id=%s", user.id, note_id)
 
     def list(
         self,
+        user: User,
         *,
         q: str | None = None,
         tags: Iterable[str] = (),
@@ -206,12 +234,62 @@ class NoteService:
         offset: int = 0,
         limit: int = 20,
     ) -> tuple[builtins.list[Note], int]:
+        """Only notes the user can read: their own and those shared with them.
+        Admins get no extra notes here (D5)."""
         return self._notes.list(
-            q=q, tags=tags, author=author, offset=offset, limit=limit
+            q=q,
+            tags=tags,
+            author=author,
+            visible_to=user.username,
+            offset=offset,
+            limit=limit,
         )
 
-    def _get_own(self, note_id: uuid.UUID, user: User) -> Note:
-        note = self.get(note_id)  # existence first, then authorship
-        if note.author != user.username:
-            raise NotAuthorError
-        return note
+    # ---------- sharing (owner only) ----------
+
+    def shares(self, note_id: uuid.UUID, user: User) -> builtins.list[Share]:
+        self._authorize(note_id, user, permissions.can_manage_shares)
+        return self._notes.list_shares(note_id)
+
+    def share(
+        self, note_id: uuid.UUID, user: User, *, username: str, role: ShareRole
+    ) -> None:
+        """Share the note with `username`, or change their role if already shared."""
+        note = self._authorize(note_id, user, permissions.can_manage_shares)
+        target = self._existing_user(username)
+        if target.username == note.author:
+            raise CannotShareWithOwnerError
+        try:
+            self._notes.put_share(note_id, target.username, role)
+        except KeyError:
+            raise NoteNotFoundError(note_id) from None  # deleted meanwhile
+
+    def unshare(self, note_id: uuid.UUID, user: User, *, username: str) -> None:
+        """Remove `username`'s share. Not shared with them: nothing to do (not an error)."""
+        self._authorize(note_id, user, permissions.can_manage_shares)
+        target = self._existing_user(username)
+        self._notes.delete_share(note_id, target.username)
+
+    # ---------- helpers ----------
+
+    def _authorize(self, note_id: uuid.UUID, user: User, allowed: Check) -> Note:
+        """The note, if `allowed` says yes. Otherwise (threat model D1):
+        403 if the user can at least READ the note, 404 if they can't even see it.
+
+        The action is checked FIRST: an admin may delete a note they can't read.
+        """
+        note = self._notes.get(note_id)
+        if note is None:
+            raise NoteNotFoundError(note_id)
+        share = self._notes.share_role(note_id, user.username)
+        if allowed(user, note.author, share):
+            return note
+        if permissions.can_read(user, note.author, share):
+            raise NotAllowedError
+        raise NoteNotFoundError(note_id)  # same answer as a note that doesn't exist
+
+    def _existing_user(self, username: str) -> User:
+        target = self._users.get_by_username(username)
+        if target is None:
+            raise UserNotFoundError(username)
+        return target

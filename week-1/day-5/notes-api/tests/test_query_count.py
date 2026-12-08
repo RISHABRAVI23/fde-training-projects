@@ -32,20 +32,35 @@ def recorded_queries(engine: Engine) -> Iterator[list[str]]:
         event.remove(engine, "before_cursor_execute", record)
 
 
-def add_notes(client: TestClient, username: str, count: int) -> None:
-    headers = make_user(client, username)
+def add_notes(
+    client: TestClient,
+    headers: dict[str, str],
+    prefix: str,
+    count: int,
+    share_with: str | None = None,
+) -> None:
     for i in range(count):
         response = client.post(
             "/notes",
-            json={"title": f"{username} {i}", "tags": [f"{username}{i}", "shared"]},
+            json={"title": f"{prefix} {i}", "tags": [f"{prefix}{i}", "shared"]},
             headers=headers,
         )
         assert response.status_code == 201
+        if share_with is not None:
+            note_id = response.json()["id"]
+            response = client.put(
+                f"/notes/{note_id}/shares/{share_with}",
+                json={"role": "viewer"},
+                headers=headers,
+            )
+            assert response.status_code == 204
 
 
-def queries_for_listing(client: TestClient, engine: Engine) -> list[str]:
+def queries_for_listing(
+    client: TestClient, engine: Engine, headers: dict[str, str]
+) -> list[str]:
     with recorded_queries(engine) as statements:
-        response = client.get("/notes", params={"limit": 100})
+        response = client.get("/notes", params={"limit": 100}, headers=headers)
     assert response.status_code == 200
     return statements
 
@@ -58,11 +73,13 @@ def describe(statements: list[str]) -> str:
 def test_listing_notes_uses_a_fixed_number_of_queries(
     client: TestClient, engine: Engine
 ) -> None:
-    add_notes(client, "rishab", 5)
-    few = queries_for_listing(client, engine)
+    rishab = make_user(client, "rishab")
+    add_notes(client, rishab, "rishab", 5)
+    few = queries_for_listing(client, engine, rishab)
 
-    add_notes(client, "priya", 15)  # 20 notes, 2 authors, 22 distinct tags
-    many = queries_for_listing(client, engine)
+    # 15 notes by priya, all shared with rishab: 20 visible notes, 2 authors, 22 tags
+    add_notes(client, make_user(client, "priya"), "priya", 15, share_with="rishab")
+    many = queries_for_listing(client, engine, rishab)
 
     print(f"\nqueries to list 5 notes: {len(few)}, to list 20 notes: {len(many)}")
     assert len(many) == len(few), (

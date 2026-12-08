@@ -2,10 +2,27 @@
 
 Version: v1    Base URL: http://127.0.0.1:8000
 
-**Access model:** notes are **public**: anyone can read them, with no identity needed. Only the note's
-**author** can edit or delete it. Writes identify the user with an **access token** in the
-`Authorization: Bearer <token>` header, obtained from `POST /auth/login` (section 6).
-(Week 2 Day 2, phase 1. Sharing and private notes come in a later phase.)
+**Access model:** notes are **private**. A note is visible only to its **owner** (author) and to the users
+it is **shared** with, as `viewer` or `editor`. Every `/notes` request identifies the user with an
+**access token** in the `Authorization: Bearer <token>` header, obtained from `POST /auth/login` (section 6).
+(Week 2 Day 2, phase 3. Before phase 3, notes were public: **breaking change**, see "Who can do what".)
+
+### Who can do what
+
+| Action | Owner | Editor | Viewer | Admin (not shared with them) | Anyone else |
+|---|---|---|---|---|---|
+| Read: `GET /notes/{id}`, and the note appears in `GET /notes` | ✅ | ✅ | ✅ | `404` | `404` |
+| Edit: `PATCH /notes/{id}` | ✅ | ✅ | `403` | `404` | `404` |
+| Delete: `DELETE /notes/{id}` | ✅ | `403` | `403` | ✅ (moderation; logged) | `404` |
+| Manage shares: `/notes/{id}/shares...` | ✅ | `403` | `403` | `404` | `404` |
+
+- **404 or 403?** (threat model D1) If you can't even *read* a note, every request about it gets
+  `404 note_not_found`, exactly like a note that doesn't exist, so nobody learns which ids exist.
+  If you can read it but not do this action, the answer is `403 forbidden`.
+- **Admins** (threat model D5) may delete any note, but can't read, list or edit other people's notes.
+  An admin deletes by id (e.g. an id a user reported). Each such delete is written to the
+  `notes_api.audit` log with the admin's id and the note's id only.
+- A share is for **one user**. Editors and viewers can't share further; only the owner can.
 
 ## 1. The Note resource
 
@@ -39,12 +56,12 @@ Example note:
 | `POST /auth/register`, `POST /auth/login` | no |
 | `POST /auth/refresh`, `POST /auth/logout` | no (they use the refresh-token **cookie** instead) |
 | `POST /auth/logout-all` | yes |
-| `GET /notes`, `GET /notes/{id}` | no (public) |
-| `POST /notes` | yes |
-| `PATCH /notes/{id}`, `DELETE /notes/{id}` | yes, and it must be the note's author |
+| every `/notes...` route | yes; what you may do depends on the table above |
 
 **Order of checks** for requests that need a token (the first failing check decides the response):
-413 / 415 → `401 unauthenticated` → `422 validation_error` → `404 note_not_found` → `403 not_author`.
+413 / 415 → `401 unauthenticated` → `422 validation_error` → `404 note_not_found` (including "you can't
+see it") → `403 forbidden` → (share routes only) `404 user_not_found` → `422 cannot_share_with_owner`.
+So only a note's owner can learn from a share route whether a username exists.
 
 ### 2.1 Create a note
 `POST /notes`
@@ -60,13 +77,18 @@ Example note:
 
 ### 2.2 Get one note
 `GET /notes/{id}`
+- Header: `Authorization: Bearer <access token>` (required). The caller must be able to read the note.
 - Success: `200 OK`, body: the note.
 - Errors:
-  - no note with that id → `404 note_not_found`
+  - `401 unauthenticated`
+  - no note with that id, **or one the caller can't read** → `404 note_not_found`
   - id is not a valid UUID → `422 validation_error` (the same applies to PATCH and DELETE)
 
 ### 2.3 List notes
 `GET /notes`
+- Header: `Authorization: Bearer <access token>` (required).
+- Only notes the caller can read are listed: their own and those shared with them. The filters below
+  narrow that set further (`author=priya` → priya's notes **that you can see**). Admins see no extra notes.
 - Query parameters (filters go in the query string, never in a JSON body: GET has no body):
 
   | Name | Type | Default | Rules |
@@ -91,28 +113,29 @@ Example note:
   ```
   `total` = the number of notes matching the filters (not just this page).
 - Empty result: `200 OK` with `"items": []` and `"total": 0`.
-- Errors: invalid query values (offset < 0, limit out of range) → `422 validation_error`.
+- Errors: `401 unauthenticated`; invalid query values (offset < 0, limit out of range) → `422 validation_error`.
 
 ### 2.4 Update a note
 `PATCH /notes/{id}`
-- Header: `Authorization: Bearer <access token>` (required), and it must belong to the note's author.
+- Header: `Authorization: Bearer <access token>` (required). The caller must be the owner or an editor.
 - Request body: any of `title`, `body`, `tags`. Every field is optional. Fields that are left out are unchanged. Same rules as on create.
 - `tags`, when sent, **replaces** the whole list (`[]` clears it).
 - `updated_at` is set to the current time; `created_at` never changes.
 - Success: `200 OK`, body: the updated note.
 - Errors:
   - `401 unauthenticated` (token missing or invalid)
-  - `403 not_author` (the note exists, but the caller isn't its author)
-  - `404 note_not_found`
+  - `403 forbidden` (the caller can read the note but only as a viewer)
+  - `404 note_not_found` (no such note, or the caller can't read it)
   - `422 validation_error`
   - empty body `{}` is **not** an error: `200 OK` with the unchanged note, and `updated_at` stays the same.
     (The same applies when every field sent equals its current value.)
 
 ### 2.5 Delete a note
 `DELETE /notes/{id}`
-- Header: `Authorization: Bearer <access token>` (required), and it must belong to the note's author.
-- Success: `204 No Content`, no body.
-- Errors: `401 unauthenticated`, `403 not_author`, `404 note_not_found`, `422 validation_error` (bad id).
+- Header: `Authorization: Bearer <access token>` (required). The caller must be the owner or an admin.
+- Success: `204 No Content`, no body. The note's shares are deleted with it.
+- Errors: `401 unauthenticated`, `403 forbidden` (an editor or viewer), `404 note_not_found`,
+  `422 validation_error` (bad id).
 - Deleting the same note again: `404 note_not_found`.
 
 ### 2.6 Register
@@ -175,6 +198,29 @@ Example note:
 - Success: `204 No Content`. Errors: `401 unauthenticated`.
 - Access tokens already issued keep working until they expire (at most 15 minutes).
 
+### 2.11 List a note's shares
+`GET /notes/{id}/shares`
+- Header: `Authorization: Bearer <access token>` (required). Owner only.
+- Success: `200 OK`, body: `{"items": [{"username": "priya", "role": "editor"}, ...]}`, by username A–Z.
+  The owner is never listed.
+- Errors: `401`, `403 forbidden` (editor or viewer), `404 note_not_found`.
+
+### 2.12 Share a note, or change a share's role
+`PUT /notes/{id}/shares/{username}`
+- Header: `Authorization: Bearer <access token>` (required). Owner only.
+- Request body: `{"role": "viewer"}` or `{"role": "editor"}`. No other field or value.
+- Already shared with that user: the role is **replaced** (PUT sets the share to exactly this).
+- `username` is matched case-insensitively.
+- Success: `204 No Content`.
+- Errors: `401`, `403 forbidden`, `404 note_not_found`, `404 user_not_found`,
+  `422 validation_error` (bad role), `422 cannot_share_with_owner` (the username is the owner's), `415`.
+
+### 2.13 Stop sharing
+`DELETE /notes/{id}/shares/{username}`
+- Header: `Authorization: Bearer <access token>` (required). Owner only.
+- Success: `204 No Content`, also when the note wasn't shared with that user (nothing to remove).
+- Errors: `401`, `403 forbidden`, `404 note_not_found`, `404 user_not_found`.
+
 ## 3. Errors
 
 Every error, including validation errors, has this shape:
@@ -185,17 +231,19 @@ Every error, including validation errors, has this shape:
 
 | Status | code | When |
 |---|---|---|
-| 401 | `unauthenticated` | a write without a valid access token |
+| 401 | `unauthenticated` | a `/notes` request or `POST /auth/logout-all` without a valid access token |
 | 401 | `invalid_credentials` | `POST /auth/login` with an unknown email or a wrong password (same response for both) |
 | 401 | `invalid_refresh_token` | `POST /auth/refresh` without a usable refresh-token cookie (same response for every reason) |
-| 403 | `not_author` | PATCH or DELETE on someone else's note |
-| 404 | `note_not_found` | no note with that id |
+| 403 | `forbidden` | the caller can read the note but may not do this (e.g. a viewer editing) |
+| 404 | `note_not_found` | no note with that id, **or** the caller can't read it (same response) |
+| 404 | `user_not_found` | sharing with a username that doesn't exist |
 | 404 | `not_found` | the path doesn't exist |
 | 405 | `method_not_allowed` | e.g. `PUT /notes/{id}` |
 | 413 | `payload_too_large` | request body over the size limit |
 | 409 | `username_taken` | `POST /auth/register` with a username that already exists |
 | 415 | `unsupported_media_type` | POST or PATCH with a Content-Type other than `application/json` |
 | 422 | `validation_error` | bad JSON, missing or invalid fields, unknown fields, bad query values |
+| 422 | `cannot_share_with_owner` | `PUT /notes/{id}/shares/{username}` naming the note's owner |
 | 500 | `internal_error` | an unhandled server error (no internal details leaked) |
 
 ## 4. Other rules
@@ -203,8 +251,8 @@ Every error, including validation errors, has this shape:
 - Max request body size: **4 KB (4,096 bytes)**. Larger → `413 payload_too_large`.
   (Why not 300: the *largest valid* note is title 75 + body 300 + 10 tags × 30 characters, plus JSON syntax,
   and non-English characters take up to 4 bytes each in UTF-8. A 300-byte limit would reject valid notes.)
-- Content-Type for POST and PATCH must be `application/json`; anything else → `415 unsupported_media_type`.
-- Storage: in memory. All data is lost when the server restarts.
+- Content-Type for POST, PUT and PATCH must be `application/json`; anything else → `415 unsupported_media_type`.
+- Storage: PostgreSQL (since Week 2 Day 1).
 - Known limitation: offset pagination can skip or repeat notes if notes are added or deleted while a client is paging. Accepted because notes don't change often.
 
 ## 5. Full examples
@@ -247,8 +295,8 @@ Content-Type: application/json
            "details": [{"field": "title", "problem": "required"}]}}
 ```
 
-### Example 3: editing someone else's note
-Request (the caller is `priya`; the note's author is `rishab`):
+### Example 3: a viewer tries to edit
+Request (the caller is `priya`; the note's author is `rishab`, who shared it with priya as `viewer`):
 ```
 PATCH /notes/0193a5c3-1d2e-7f4a-8b5c-6d7e8f9a0b1c HTTP/1.1
 Content-Type: application/json
@@ -261,8 +309,10 @@ Response:
 HTTP/1.1 403 Forbidden
 Content-Type: application/json
 
-{"error": {"code": "not_author", "message": "Only the author can edit this note.", "details": []}}
+{"error": {"code": "forbidden", "message": "You don't have permission to do this to this note.", "details": []}}
 ```
+Had rishab **not** shared the note with priya, the same request would get `404 note_not_found`
+(rule D1): she isn't allowed to learn that the note exists.
 
 ## 6. Users
 
@@ -273,7 +323,7 @@ Content-Type: application/json
 | email | string | client | contains exactly one `@` with text on both sides, at most 254 characters. Stored **lowercase**. Unique. Never shown in any response. |
 | username | string | client | 3–20 characters: lowercase letters, digits and `_`. Input is lowercased first, so `Rishab` is stored as `rishab`. Unique. Public (shown as note authors). |
 | password | string | client | 8–128 characters. Never stored: only its **Argon2id hash** is. |
-| role | `user` or `admin` | server | every new account is `user`. Never set from a request body. |
+| role | `user` or `admin` | server | every new account is `user`. Never set from a request body, and **no API route changes it**: an admin is made directly in the database (README, "Making an admin"). A change takes effect on the user's next request. |
 | created_at | ISO 8601 UTC datetime string | server | |
 
 ### How authentication works
@@ -295,7 +345,7 @@ Content-Type: application/json
 ### Not supported (deliberately)
 - Renaming or deleting a user, or listing users. Authors therefore never change, and notes are never orphaned.
 
-### Known security limitations (phases 1 and 2)
+### Known security limitations (phases 1 to 3)
 - An access token can't be revoked: a stolen one works until it expires (at most 15 minutes),
   even after logout or logout-all.
 - A thief who uses a stolen refresh token within 30 seconds of the real client gets through (the grace window).
@@ -310,7 +360,12 @@ Content-Type: application/json
     can't use it. Both are fixed by not creating a usable account until the email link is clicked
     (with email delivery, Friday).
 - Tokens travel in a header in plain text, so they are only safe over HTTPS (this local build uses plain HTTP).
-- Users created before accounts existed have no password and can't log in.
+- Users created before accounts existed have no password and can't log in. Their old notes stay
+  private to them, so nobody can read those notes any more (an admin can still delete them).
+- Usernames can be discovered: `409 username_taken` at register, and `404 user_not_found` when an owner
+  shares a note. Accepted: usernames are not secret, emails and notes are.
+- Admin moderation needs a note's id from somewhere else (e.g. a user report): admins can't browse notes.
+- The audit trail for admin deletes is only an application log line, not a database table.
 
 ---
 

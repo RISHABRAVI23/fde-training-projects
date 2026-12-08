@@ -61,8 +61,8 @@
 
 | # | Threat | Attacker | Defence | Test that proves it |
 |---|---|---|---|---|
-| 1 | Reads another user's note by changing the id in `GET /notes/{id}` (IDOR) | Logged-in user | Ownership / share check in the **service layer**, deny by default | User B `GET`s user A's unshared note → 404 (D1) |
-| 2 | A viewer edits or deletes a shared note | Logged-in user | `can_edit` / `can_delete` in the service layer | Viewer `PATCH` → 403; editor `PATCH` → 200; editor `DELETE` → 403 |
+| 1 | Reads another user's note by changing the id in `GET /notes/{id}` (IDOR) | Logged-in user | Ownership / share check in the **service layer**, deny by default | User B `GET`s user A's unshared note → 404 (D1). **Tested, phase 3** (`test_api_sharing.py`) |
+| 2 | A viewer edits or deletes a shared note | Logged-in user | `can_edit` / `can_delete` in the service layer | Viewer `PATCH` → 403; editor `PATCH` → 200; editor `DELETE` → 403. **Tested, phase 3** |
 | 3 | A new route is added later without an auth check | Any | Auth is a dependency on the protected router, not per-route | Test walks **every** route in the app: each non-public route returns 401 with no token |
 | 4 | Guesses passwords (brute force, credential stuffing) | Anonymous | Argon2id (slow), throttling per account and per IP, length-based password policy | 6th failed login in a window → 429; a 7-character password at register → 422 |
 | 5 | Finds out which emails have accounts | Anonymous | Same response and similar timing for "no such email" and "wrong password"; same reset response either way; signup decision D7 | Login with unknown email vs wrong password → identical status and body; reset request for unknown email → same 202 |
@@ -72,7 +72,7 @@
 | 9 | Stays logged in after the victim logs out or resets password | Thief | Logout revokes the family; logout-all and password reset revoke every refresh token of the user | After logout-all, every earlier refresh token → 401 |
 | 10 | Reset token guessed, reused or used late | Anonymous / Insider | `secrets.token_urlsafe(32)`, stored hashed, single-use, expires (D6) | Using a reset token twice → second fails; using one after expiry → fails |
 | 11 | OAuth code stolen or callback CSRF | Malicious website | `state` checked on callback; PKCE verifier; redirect URI registered exactly with Google; ID token checked for `iss`, `aud`, `exp` | Callback with a wrong or missing `state` → 400; ID token with wrong `aud` → rejected |
-| 12 | Makes themselves admin | Logged-in user | Role is never taken from the request body; only an admin route can change roles | `PATCH` own user with `"role": "admin"` → role unchanged; non-admin calls role route → 403 |
+| 12 | Makes themselves admin | Logged-in user | Role is never taken from a request body, and **no API route changes roles** (phase 3 decision): admins are made in the database | Register with `"role": "admin"` → 422; no request body in the OpenAPI schema has a user `role` field. **Tested, phase 3** (`test_api_sharing.py`) |
 | 13 | Secrets committed to git | Insider / anyone with the repo | Secrets from environment only, fail at startup if missing; secret scan in pre-commit and CI | `gitleaks` over the full git history reports nothing; app fails to start without `JWT_SECRET` |
 | 14 | Tokens or passwords written to logs | Insider | Never log request bodies or tokens; only ids | Log a full login + refresh; assert the password and tokens don't appear in captured logs (except the dev-only reset link, accepted below) |
 
@@ -101,4 +101,8 @@
   `409` means the victim's email was free, `202` means it was registered. It also allows **email
   squatting**. A flaw in Claude's recommended design (D7 plus a 409 on usernames). Fix: don't create a
   usable account until the email link is clicked (Friday). Tracked by an `xfail` test.
+- **Admins moderate blind** (D5, phase 3): they can't browse or read notes, so they need a note's id
+  from somewhere else (e.g. a user report). Admin deletes are audited in the application log only, not
+  in a database table.
+- **Notes of pre-account users** became unreadable to everyone in phase 3 (their authors can't log in).
 - **Social login** may move to Saturday if the day runs long (allowed by the guide); its rows (11) stay in this model.
