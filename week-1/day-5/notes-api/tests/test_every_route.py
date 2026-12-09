@@ -24,6 +24,8 @@ PUBLIC: dict[Route, str] = {
     ("POST", "/auth/logout"): "uses the refresh-token cookie instead",
     ("POST", "/auth/password-reset/request"): "the user can't log in",
     ("POST", "/auth/password-reset/confirm"): "uses the emailed reset token instead",
+    ("GET", "/auth/google/start"): "signing in: only redirects to Google",
+    ("GET", "/auth/google/callback"): "uses Google's code + the state cookie instead",
 }
 PROTECTED: set[Route] = {
     ("POST", "/auth/logout-all"),

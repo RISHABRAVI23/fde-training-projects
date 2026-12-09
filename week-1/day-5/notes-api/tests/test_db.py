@@ -34,7 +34,7 @@ def test_models_create_the_expected_schema() -> None:
             assert {c["name"] for c in insp.get_check_constraints("users")} == {
                 "users_username_format",
                 "users_email_lowercase",
-                "users_account_complete",
+                "users_password_needs_email",
                 "users_role_values",
             }
             assert "users_email_key" in {

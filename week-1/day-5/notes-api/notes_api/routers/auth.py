@@ -1,16 +1,27 @@
-"""Routes under /auth: register, log in, refresh, log out, log out everywhere, reset password.
+"""Routes under /auth: register, log in, refresh, log out, log out everywhere, reset password,
+and sign in with Google.
 
 The refresh token travels ONLY in an HttpOnly cookie, never in a response body
 (why: docs/decisions/0001-token-storage.md).
 """
 
+import hmac
 import math
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, Request, Response
+from fastapi.responses import RedirectResponse
 
-from notes_api.deps import body_of, current_user, get_auth_service
+from notes_api.deps import (
+    body_of,
+    current_user,
+    get_app_base_url,
+    get_auth_service,
+    get_google_client,
+    require_google_settings,
+)
 from notes_api.errors import APIError, error_response
+from notes_api.google import GoogleClient, GoogleLoginError, GoogleSettings, start_login
 from notes_api.routers.openapi import json_body_docs
 from notes_api.schemas import (
     LoginIn,
@@ -22,6 +33,7 @@ from notes_api.schemas import (
 )
 from notes_api.security import ACCESS_TOKEN_LIFETIME, REFRESH_TOKEN_LIFETIME
 from notes_api.services import (
+    AccountExistsError,
     AuthService,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
@@ -211,4 +223,120 @@ def confirm_password_reset(
         ) from None
     done = Response(status_code=204)
     _clear_refresh_cookie(done)  # this device's session was revoked too
+    return done
+
+
+# ---------- sign in with Google (threat model row 11) ----------
+
+GOOGLE_FLOW_COOKIE = "google_login"
+GOOGLE_FLOW_PATH = "/auth/google"  # sent back only to these two routes
+GOOGLE_FLOW_SECONDS = 600  # time allowed to finish signing in at Google
+
+
+def _clear_google_flow_cookie(response: Response) -> None:
+    response.delete_cookie(
+        GOOGLE_FLOW_COOKIE,
+        path=GOOGLE_FLOW_PATH,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+    )
+
+
+def _read_google_flow_cookie(value: str | None) -> tuple[str, str, str] | None:
+    """(state, code_verifier, nonce). The values are URL-safe base64, which has no dots."""
+    parts = (value or "").split(".")
+    if len(parts) != 3 or not all(parts):
+        return None
+    return parts[0], parts[1], parts[2]
+
+
+@router.get("/google/start", status_code=302, response_class=RedirectResponse)
+def google_start(
+    settings: Annotated[GoogleSettings, Depends(require_google_settings)],
+) -> Response:
+    """Send the browser to Google's sign-in page.
+
+    What the callback will need (state, PKCE verifier, nonce) is kept in a short-lived
+    HttpOnly cookie in THIS browser: a callback that arrives in a different browser (an
+    attacker's link) finds no matching state and is refused (login CSRF).
+    """
+    start = start_login(settings)
+    response = RedirectResponse(start.url, status_code=302)
+    response.set_cookie(
+        GOOGLE_FLOW_COOKIE,
+        f"{start.state}.{start.code_verifier}.{start.nonce}",
+        max_age=GOOGLE_FLOW_SECONDS,
+        path=GOOGLE_FLOW_PATH,
+        httponly=True,
+        secure=True,
+        # Lax, not Strict: the callback is a top-level navigation coming FROM google.com,
+        # and a Strict cookie would not be sent with it.
+        samesite="lax",
+    )
+    return response
+
+
+@router.get("/google/callback", status_code=302, response_class=RedirectResponse)
+def google_callback(
+    auth: Auth,
+    google: Annotated[GoogleClient, Depends(get_google_client)],
+    base_url: Annotated[str, Depends(get_app_base_url)],
+    code: str | None = None,
+    state: str | None = None,
+    flow: Annotated[str | None, Cookie(alias=GOOGLE_FLOW_COOKIE)] = None,
+) -> Response:
+    """Google sends the browser back here with a one-time code.
+
+    Success: the refresh cookie is set and the browser goes to the app (a FIXED address,
+    never one taken from the request). The app then calls POST /auth/refresh for an access
+    token, so no token ever appears in a URL. Every outcome clears the flow cookie: one use.
+    """
+    response = _finish_google_login(auth, google, base_url, code, state, flow)
+    _clear_google_flow_cookie(response)
+    return response
+
+
+def _finish_google_login(
+    auth: AuthService,
+    google: GoogleClient,
+    base_url: str,
+    code: str | None,
+    state: str | None,
+    flow: str | None,
+) -> Response:
+    saved = _read_google_flow_cookie(flow)
+    # bytes, because compare_digest refuses non-ASCII str (and state comes from the URL)
+    if (
+        saved is None
+        or state is None
+        or not hmac.compare_digest(state.encode(), saved[0].encode())
+    ):
+        return error_response(
+            400,
+            "invalid_oauth_state",
+            "This sign-in attempt is invalid or has expired. Start again.",
+        )
+    _, code_verifier, nonce = saved
+    if code is None:  # e.g. the person pressed Cancel at Google (?error=access_denied)
+        return error_response(
+            400, "google_login_failed", "Signing in with Google did not complete."
+        )
+    try:
+        identity = google.finish_login(
+            code=code, code_verifier=code_verifier, nonce=nonce
+        )
+        tokens = auth.login_with_google(subject=identity.subject, email=identity.email)
+    except GoogleLoginError:
+        return error_response(
+            400, "google_login_failed", "Signing in with Google did not complete."
+        )
+    except AccountExistsError:
+        return error_response(
+            409,
+            "account_exists",
+            "An account with this email already exists. Log in with your password.",
+        )
+    done = RedirectResponse(base_url, status_code=302)
+    _set_refresh_cookie(done, tokens.refresh_token)
     return done

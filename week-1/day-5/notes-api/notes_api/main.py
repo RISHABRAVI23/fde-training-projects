@@ -25,6 +25,7 @@ from notes_api.errors import (
     handle_user_not_found,
     handle_validation_error,
 )
+from notes_api.google import load_google_settings
 from notes_api.routers import auth, notes
 from notes_api.security import load_jwt_secret
 from notes_api.services import (
@@ -40,6 +41,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fail at STARTUP, loudly, rather than on the first login (or worse, with a default secret).
     load_jwt_secret()
     database_url()
+    load_google_settings()  # optional, but half a configuration is an error
     yield
 
 

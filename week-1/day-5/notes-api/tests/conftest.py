@@ -46,8 +46,8 @@ def empty_database(eng: Engine) -> None:
     with eng.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE password_reset_tokens, refresh_tokens, note_shares, note_tags,"
-                " notes, tags, users"
+                "TRUNCATE social_identities, password_reset_tokens, refresh_tokens, note_shares,"
+                " note_tags, notes, tags, users"
                 " RESTART IDENTITY CASCADE"
             )
         )

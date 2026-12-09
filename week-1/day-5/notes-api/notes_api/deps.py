@@ -18,6 +18,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
+from notes_api.google import (
+    GoogleClient,
+    GoogleSettings,
+    load_google_settings,
+    make_google_client,
+)
 from notes_api.mailer import LogMailer, Mailer
 from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
 from notes_api.services import AuthService, NoteService
@@ -102,9 +108,42 @@ def get_reset_token_store(
 
 
 @cache
+def get_app_base_url() -> str:
+    """Where the app's pages live: reset links point here, and Google sign-in ends here."""
+    return os.environ.get("APP_BASE_URL", "http://127.0.0.1:8000")
+
+
+@cache
 def get_mailer() -> Mailer:
-    """Reset links point at APP_BASE_URL (default: this local server)."""
-    return LogMailer(os.environ.get("APP_BASE_URL", "http://127.0.0.1:8000"))
+    return LogMailer(get_app_base_url())
+
+
+# ---------- sign in with Google (optional) ----------
+
+
+@cache  # main.py's startup check has already rejected half a configuration
+def get_google_settings() -> GoogleSettings | None:
+    return load_google_settings()
+
+
+@cache  # one client per process: it keeps Google's keys cached between sign-ins
+def _google_client_for(settings: GoogleSettings) -> GoogleClient:
+    return make_google_client(settings)
+
+
+def require_google_settings(
+    settings: Annotated[GoogleSettings | None, Depends(get_google_settings)],
+) -> GoogleSettings:
+    """Not configured → the same 404 as a route that doesn't exist."""
+    if settings is None:
+        raise APIError(404, "not_found", "Sign-in with Google is not set up here.")
+    return settings
+
+
+def get_google_client(
+    settings: Annotated[GoogleSettings, Depends(require_google_settings)],
+) -> GoogleClient:
+    return _google_client_for(settings)
 
 
 def get_auth_service(

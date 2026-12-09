@@ -23,6 +23,7 @@ from notes_api.db import (
     NoteTagRow,
     PasswordResetTokenRow,
     RefreshTokenRow,
+    SocialIdentityRow,
     TagRow,
     UserRow,
 )
@@ -30,9 +31,11 @@ from notes_api.store import (
     Clock,
     Credentials,
     EmailTakenError,
+    IdentityTakenError,
     IdFactory,
     Note,
     PasswordResetToken,
+    Provider,
     RefreshToken,
     Share,
     ShareRole,
@@ -43,6 +46,7 @@ from notes_api.store import (
 
 USERNAME_UNIQUE = "users_username_key"  # the constraint names from the migrations
 EMAIL_UNIQUE = "users_email_key"
+IDENTITY_PK = "social_identities_pkey"
 
 # EAGER LOADING: say up front which related rows we'll read, so SQLAlchemy fetches them in
 # batches instead of one query per note (lazy loading = the N+1 problem).
@@ -71,7 +75,14 @@ class PgUserStore:
         email: str | None = None,
         password_hash: str | None = None,
     ) -> User:
-        row = UserRow(
+        row = self._new_row(username, email, password_hash)
+        self._save_new_user(row, username, email)
+        return _user(row)
+
+    def _new_row(
+        self, username: str, email: str | None, password_hash: str | None
+    ) -> UserRow:
+        return UserRow(
             id=self._new_id(),
             username=username.lower(),
             email=None if email is None else email.lower(),
@@ -80,13 +91,28 @@ class PgUserStore:
             role="user",
             created_at=self._clock(),
         )
+
+    def _save_new_user(
+        self,
+        row: UserRow,
+        username: str,
+        email: str | None,
+        identity: SocialIdentityRow | None = None,
+    ) -> None:
+        """Insert the user (and its identity) in ONE transaction, or nothing at all."""
         self._session.add(row)
         try:
+            if identity is not None:
+                # The users INSERT must reach the database first: the identity row's
+                # foreign key points at it. Without a relationship() between the two
+                # classes SQLAlchemy doesn't know that order, so we flush by hand.
+                self._session.flush()
+                self._session.add(identity)
             # No lock and no "check first": the UNIQUE constraint decides, atomically,
             # even with many app servers. A duplicate makes the INSERT fail with SQLSTATE 23505.
             self._session.commit()
         except IntegrityError as e:
-            self._session.rollback()
+            self._session.rollback()  # everything added since the last commit is undone
             # psycopg puts the violated constraint's name in e.orig.diag
             diag = getattr(e.orig, "diag", None)
             name = None if diag is None else diag.constraint_name
@@ -94,8 +120,9 @@ class PgUserStore:
                 raise UsernameTakenError(username) from None
             if name == EMAIL_UNIQUE:
                 raise EmailTakenError(email) from None
+            if name == IDENTITY_PK:
+                raise IdentityTakenError(username) from None
             raise  # any other integrity error is a real bug: don't hide it
-        return _user(row)
 
     def get(self, user_id: uuid.UUID) -> User | None:
         row = self._session.get(UserRow, user_id)
@@ -124,6 +151,30 @@ class PgUserStore:
         )
         if result.rowcount == 0:  # type: ignore[attr-defined]
             raise KeyError(user_id)
+
+    def get_by_identity(self, provider: Provider, subject: str) -> User | None:
+        row = self._session.scalar(
+            select(UserRow)
+            .join(SocialIdentityRow, SocialIdentityRow.user_id == UserRow.id)
+            .where(
+                SocialIdentityRow.provider == provider,
+                SocialIdentityRow.subject == subject,
+            )
+        )
+        return None if row is None else _user(row)
+
+    def create_with_identity(
+        self, username: str, *, email: str, provider: Provider, subject: str
+    ) -> User:
+        row = self._new_row(username, email, password_hash=None)
+        identity = SocialIdentityRow(
+            provider=provider,
+            subject=subject,
+            user_id=row.id,
+            created_at=row.created_at,
+        )
+        self._save_new_user(row, username, email, identity)
+        return _user(row)
 
 
 class PgPasswordResetStore:

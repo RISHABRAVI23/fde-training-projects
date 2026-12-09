@@ -17,6 +17,7 @@ from typing import Literal, Protocol
 Clock = Callable[[], datetime]
 IdFactory = Callable[[], uuid.UUID]
 ShareRole = Literal["viewer", "editor"]
+Provider = Literal["google"]  # external logins; the db CHECK lists the same values
 SHARE_ROLES: tuple[ShareRole, ...] = ("viewer", "editor")
 
 
@@ -66,6 +67,10 @@ class UsernameTakenError(Exception):
 
 class EmailTakenError(Exception):
     """An account with this email (compared case-insensitively) already exists."""
+
+
+class IdentityTakenError(Exception):
+    """This external login (provider, subject) is already linked to a user."""
 
 
 @dataclass(frozen=True)
@@ -164,6 +169,22 @@ class UserRepo(Protocol):
         """Does NOT commit (it's part of a password reset; see PasswordResetRepo)."""
         ...
 
+    # ---------- external logins (sign in with Google) ----------
+    def get_by_identity(self, provider: Provider, subject: str) -> User | None:
+        """The user linked to this external login. Matched on the exact subject only."""
+        ...
+
+    def create_with_identity(
+        self, username: str, *, email: str, provider: Provider, subject: str
+    ) -> User:
+        """A new user with NO password, linked to the external login, saved in one go.
+
+        Raises UsernameTakenError, EmailTakenError (the email belongs to another account:
+        it is never linked automatically) or IdentityTakenError (a race: someone else just
+        created it). On any of these, nothing is saved.
+        """
+        ...
+
 
 class NoteRepo(Protocol):
     def create(
@@ -213,6 +234,8 @@ class UserStore:
         self._new_id = new_id
         self._users: dict[uuid.UUID, User] = {}
         self._accounts: dict[str, Credentials] = {}  # by lowercase email
+        self._emails: set[str] = set()  # every account's email, password or not
+        self._identities: dict[tuple[str, str], uuid.UUID] = {}  # (provider, subject)
         self._lock = threading.Lock()  # routes run in a thread pool: guard the dict
 
     def create(
@@ -222,18 +245,25 @@ class UserStore:
         email: str | None = None,
         password_hash: str | None = None,
     ) -> User:
-        username = username.lower()
         email = None if email is None else email.lower()
         with self._lock:
-            # check-and-insert under ONE lock, so two requests can't both take the same name
-            if any(u.username == username for u in self._users.values()):
-                raise UsernameTakenError(username)
-            if email is not None and email in self._accounts:
-                raise EmailTakenError(email)
-            user = User(id=self._new_id(), username=username, created_at=self._clock())
-            self._users[user.id] = user
+            user = self._insert(username, email)
             if email is not None and password_hash is not None:
                 self._accounts[email] = Credentials(user, password_hash)
+        return user
+
+    def _insert(self, username: str, email: str | None) -> User:
+        """Check-and-insert. The caller holds the lock, so two requests can't both take
+        the same name."""
+        username = username.lower()
+        if any(u.username == username for u in self._users.values()):
+            raise UsernameTakenError(username)
+        if email is not None and email in self._emails:
+            raise EmailTakenError(email)
+        user = User(id=self._new_id(), username=username, created_at=self._clock())
+        self._users[user.id] = user
+        if email is not None:
+            self._emails.add(email)
         return user
 
     def get(self, user_id: uuid.UUID) -> User | None:
@@ -256,6 +286,22 @@ class UserStore:
                     self._accounts[email] = Credentials(credentials.user, password_hash)
                     return
         raise KeyError(user_id)
+
+    def get_by_identity(self, provider: Provider, subject: str) -> User | None:
+        with self._lock:
+            user_id = self._identities.get((provider, subject))
+            return None if user_id is None else self._users[user_id]
+
+    def create_with_identity(
+        self, username: str, *, email: str, provider: Provider, subject: str
+    ) -> User:
+        with self._lock:
+            # checked BEFORE _insert, so a refused identity leaves no user behind
+            if (provider, subject) in self._identities:
+                raise IdentityTakenError(provider)
+            user = self._insert(username, email.lower())
+            self._identities[(provider, subject)] = user.id
+        return user
 
 
 class NoteStore:

@@ -5,11 +5,13 @@ pydantic==2.14.4
 SQLAlchemy==2.1.9
 alembic==1.20.1
 uvicorn==0.54.0
+httpx==0.29.0         # the app calls Google with it (phase 6); also used by TestClient
 
 # Auth (advisories checked on OSV, 2026-12-08: none for these exact versions)
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
 PyJWT==2.15.1
+cryptography==51.0.1  # RS256, for Google's ID tokens (OSV checked 2026-12-09: no advisories)
 
 # Database driver
 psycopg==3.3.9
@@ -17,7 +19,6 @@ psycopg-binary==3.3.9
 
 # Tests
 pytest==9.2.0
-httpx==0.29.0
 
 # Checks
 ruff==0.17.6
