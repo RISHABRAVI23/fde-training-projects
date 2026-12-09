@@ -62,6 +62,23 @@ reset passwords, so this is for development only.
 Failed logins are throttled **in memory** (5 per email / 20 per IP in 15 minutes): restarting the
 server clears the counts, which is handy if you lock yourself out while testing.
 
+## Sign in with Google (optional)
+Off unless configured: without the two variables below, `/auth/google/start` and `/auth/google/callback`
+answer `404`, and setting only one of them stops the app at startup.
+1. In the Google Cloud console, create an **OAuth client ID** of type *Web application* and register the
+   redirect URI `http://localhost:8000/auth/google/callback` (it must match exactly).
+2. Set, in the terminal that runs the server (Git Bash; never commit them):
+   ```
+   export GOOGLE_CLIENT_ID='<from the console>'
+   export GOOGLE_CLIENT_SECRET='<from the console>'
+   export GOOGLE_REDIRECT_URI='http://localhost:8000/auth/google/callback'   # optional: this is the default
+   ```
+3. Open `http://localhost:8000/auth/google/start` **in a browser** (not curl or /docs: it's a redirect
+   chain). Use `localhost`, not `127.0.0.1`, so the host matches the redirect URI and the flow cookie is sent back.
+   On success the browser lands on `APP_BASE_URL` with the refresh cookie set; a frontend would then call `POST /auth/refresh`.
+A Google account whose email already has a password account is **refused** (`409 account_exists`), not linked:
+see `docs/decisions/0002-no-automatic-account-linking.md`. Tests use a fake Google and need no credentials.
+
 ## Making an admin
 No API route can change a role (threat model row 12), so an admin is made in the database:
 ```
@@ -101,7 +118,7 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 ## Layout
 | File | Role |
 |---|---|
-| `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, `note_tags`, `note_shares`, `refresh_tokens`, `password_reset_tokens`) |
+| `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, `note_tags`, `note_shares`, `refresh_tokens`, `password_reset_tokens`, `social_identities`) |
 | `notes_api/store_pg.py` | the Postgres stores: same methods as the in-memory ones, eager loading, ILIKE escaping, upserted tags |
 | `notes_api/store.py` | the `User`/`Note` dataclasses, the `UserRepo`/`NoteRepo` Protocols, the original in-memory stores |
 | `notes_api/deps.py` | one session per request, the stores, `current_user` (401), validated body (after auth) |
@@ -110,6 +127,7 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/services.py` | the rules about notes and accounts, including 404-vs-403 (D1); no HTTP, no SQLAlchemy |
 | `notes_api/security.py` | password hashing, access tokens (JWT), random-token helpers (refresh, reset) |
 | `notes_api/throttle.py` | in-memory sliding-window rate limits for failed logins and reset requests |
+| `notes_api/google.py` | sign in with Google: the PKCE authorization-code flow and every ID-token check; no FastAPI |
 | `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |
 | `migrations/` | Alembic: `env.py` reads `DATABASE_URL`; `versions/` holds the migrations |

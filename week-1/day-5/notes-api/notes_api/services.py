@@ -2,6 +2,8 @@
 
 import builtins
 import logging
+import secrets
+import string
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -12,6 +14,7 @@ from notes_api.mailer import Mailer
 from notes_api.store import (
     Clock,
     EmailTakenError,
+    IdentityTakenError,
     Note,
     NoteRepo,
     PasswordResetRepo,
@@ -20,6 +23,7 @@ from notes_api.store import (
     Share,
     ShareRole,
     User,
+    UsernameTakenError,
     UserRepo,
 )
 from notes_api.throttle import AuthThrottle
@@ -40,6 +44,28 @@ class InvalidRefreshTokenError(Exception):
     """Unknown, expired, revoked or reused refresh token. One error for every reason."""
 
 
+class AccountExistsError(Exception):
+    """The Google account's email already belongs to an account here.
+
+    It is NEVER linked automatically (threat model row 11): whoever registered that email
+    first may not be the person who owns it now (pre-account takeover). The person signs
+    in with their password instead.
+    """
+
+
+USERNAME_ALPHABET = string.ascii_lowercase + string.digits
+USERNAME_ATTEMPTS = 5
+
+
+def random_username() -> str:
+    """user_ + 8 random characters: 36**8 (about 2.8 million million) possibilities.
+
+    Not derived from the email, so a Google sign-in doesn't publish the person's address
+    as their username (usernames are visible when sharing).
+    """
+    return "user_" + "".join(secrets.choice(USERNAME_ALPHABET) for _ in range(8))
+
+
 @dataclass(frozen=True)
 class IssuedTokens:
     access_token: str
@@ -56,6 +82,7 @@ class AuthService:
         throttle: AuthThrottle,
         mailer: Mailer,
         clock: Clock = security.now,
+        new_username: Callable[[], str] = random_username,
     ) -> None:
         self._users = users
         self._tokens = tokens
@@ -64,6 +91,7 @@ class AuthService:
         self._throttle = throttle
         self._mailer = mailer
         self._clock = clock
+        self._new_username = new_username
 
     def register(self, *, email: str, username: str, password: str) -> None:
         """Create an account. A taken email is NOT an error to the caller (threat model D7).
@@ -100,6 +128,45 @@ class AuthService:
         refresh, _ = self._add_refresh_token(user_id, uuid.uuid7(), self._clock())
         self._refresh_tokens.commit()
         return IssuedTokens(self._tokens.issue(user_id), refresh)
+
+    def login_with_google(self, *, subject: str, email: str) -> IssuedTokens:
+        """Tokens for the user linked to this Google account, creating that user on first use.
+
+        `subject` and `email` come from an ID token google.py has ALREADY verified.
+        The user is found by subject only, never by email.
+        AccountExistsError if the email belongs to another account (no automatic linking).
+        """
+        user = self._users.get_by_identity("google", subject)
+        if user is None:
+            user = self._create_google_user(subject, email)
+        refresh, _ = self._add_refresh_token(user.id, uuid.uuid7(), self._clock())
+        self._refresh_tokens.commit()
+        return IssuedTokens(self._tokens.issue(user.id), refresh)
+
+    def _create_google_user(self, subject: str, email: str) -> User:
+        for _ in range(USERNAME_ATTEMPTS):
+            try:
+                return self._users.create_with_identity(
+                    self._new_username(),
+                    email=email,
+                    provider="google",
+                    subject=subject,
+                )
+            except UsernameTakenError:
+                continue  # very unlikely; just pick another random name
+            except (EmailTakenError, IdentityTakenError) as e:
+                # Two cases. (1) Another request linked this Google account a moment ago
+                # (two tabs finishing sign-in at once): same person, use that user. Its
+                # users row has this email and is inserted first, so this race usually
+                # shows up as EmailTakenError, not IdentityTakenError. (2) The email
+                # belongs to a DIFFERENT account: refuse, never link it automatically.
+                user = self._users.get_by_identity("google", subject)
+                if user is not None:
+                    return user
+                if isinstance(e, EmailTakenError):
+                    raise AccountExistsError from None
+                raise  # identity taken, then deleted again in between: don't guess
+        raise RuntimeError(f"no free username after {USERNAME_ATTEMPTS} attempts")
 
     def refresh(self, refresh_token: str) -> IssuedTokens:
         """Exchange a refresh token for new tokens (rotation, threat model row 8).

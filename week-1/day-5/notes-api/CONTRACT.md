@@ -253,6 +253,39 @@ So only a note's owner can learn from a share route whether a username exists.
   - unknown, already used, or expired token → `400 invalid_reset_token` (the same for every reason)
   - `422 validation_error` (e.g. a 7-character password; the token is **not** used up)
 
+### 2.16 Start signing in with Google
+`GET /auth/google/start`
+- No token needed. Optional: only exists when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set
+  (README, "Sign in with Google"). Otherwise it answers `404 not_found`, like a path that doesn't exist.
+- Success: `302 Found` to Google's sign-in page (OAuth 2.0 authorization code flow with PKCE S256,
+  scope `openid email`). The browser is also given a **flow cookie** `google_login`:
+  `HttpOnly; Secure; SameSite=Lax; Path=/auth/google; Max-Age=600`, holding the random `state`,
+  PKCE verifier and `nonce` of this attempt. `Lax`, not `Strict`: the way back from google.com is
+  a top-level navigation, and a `Strict` cookie would not be sent with it.
+- The person has **10 minutes** to finish at Google. Starting again in the same browser replaces the cookie,
+  so an older tab's attempt then fails the state check.
+
+### 2.17 Finish signing in with Google
+`GET /auth/google/callback?code=...&state=...`
+- Google sends the browser here. No token needed; the flow cookie from 2.16 is required.
+- Checks, in order: the flow cookie is present and well-formed → `state` equals the one in the cookie
+  (login CSRF) → `code` is present → the code is swapped for tokens (the PKCE verifier is sent) →
+  the ID token is verified: RS256 signature against Google's keys, `iss`, `aud` (our client id), `exp`,
+  `nonce` (ties it to this attempt) and `email_verified` is `true`.
+- The user is found by Google's account id (`sub`) and **never by email**. First time: a new user is
+  created with a random username `user_` + 8 characters (not derived from the email, which stays private).
+- Success: `302 Found` to `APP_BASE_URL` (a fixed address, never taken from the request) with the usual
+  `refresh_token` cookie (section 6). **No token is placed in the URL.** The frontend then calls
+  `POST /auth/refresh` for an access token.
+- Every outcome, success or error, clears the flow cookie: a flow works once.
+- Errors:
+  - missing, broken or mismatched flow cookie or `state` → `400 invalid_oauth_state` (Google is **not** called)
+  - no `code` (e.g. the person pressed Cancel), Google refusing the code, or any ID-token check failing
+    → `400 google_login_failed` (the same for every reason; the reason goes to the log only)
+  - the Google account's email already belongs to an account here → `409 account_exists`.
+    It is **never linked automatically** (decision `docs/decisions/0002-no-automatic-account-linking.md`).
+    The person logs in with their password instead.
+
 ## 3. Errors
 
 Every error, including validation errors, has this shape:
@@ -263,6 +296,8 @@ Every error, including validation errors, has this shape:
 
 | Status | code | When |
 |---|---|---|
+| 400 | `invalid_oauth_state` | `GET /auth/google/callback` with a missing, broken or non-matching flow cookie or `state` |
+| 400 | `google_login_failed` | `GET /auth/google/callback` where the sign-in did not complete (same response for every reason) |
 | 400 | `invalid_reset_token` | `POST /auth/password-reset/confirm` with an unknown, used or expired token |
 | 401 | `unauthenticated` | a `/notes` request or `POST /auth/logout-all` without a valid access token |
 | 401 | `invalid_credentials` | `POST /auth/login` with an unknown email or a wrong password (same response for both) |
@@ -270,8 +305,9 @@ Every error, including validation errors, has this shape:
 | 403 | `forbidden` | the caller can read the note but may not do this (e.g. a viewer editing) |
 | 404 | `note_not_found` | no note with that id, **or** the caller can't read it (same response) |
 | 404 | `user_not_found` | sharing with a username that doesn't exist |
-| 404 | `not_found` | the path doesn't exist |
+| 404 | `not_found` | the path doesn't exist, or a `/auth/google/...` route when Google sign-in isn't configured |
 | 405 | `method_not_allowed` | e.g. `PUT /notes/{id}` |
+| 409 | `account_exists` | `GET /auth/google/callback` where the Google account's email already belongs to an account here |
 | 409 | `username_taken` | `POST /auth/register` with a username that already exists |
 | 413 | `payload_too_large` | request body over the size limit |
 | 415 | `unsupported_media_type` | POST, PUT or PATCH with a Content-Type other than `application/json` |
@@ -356,7 +392,8 @@ Had rishab **not** shared the note with priya, the same request would get `404 n
 | id | UUID string (uuid7) | server | internal. Appears only inside the user's own access token (`sub`). It is **no longer a credential**: knowing it proves nothing. |
 | email | string | client | contains exactly one `@` with text on both sides, at most 254 characters. Stored **lowercase**. Unique. Never shown in any response. |
 | username | string | client | 3–20 characters: lowercase letters, digits and `_`. Input is lowercased first, so `Rishab` is stored as `rishab`. Unique. Public (shown as note authors). |
-| password | string | client | 8–128 characters. Never stored: only its **Argon2id hash** is. |
+| password | string | client | 8–128 characters. Never stored: only its **Argon2id hash** is. A user created by Google sign-in has **no password** and can't use `POST /auth/login` or password reset. |
+| social identity | (provider, subject) | Google | which Google account (`sub`) is this user. The lookup key for Google sign-in, **never the email**. Stored in `social_identities`, where one Google account (provider + `sub`) can belong to only one user. |
 | role | `user` or `admin` | server | every new account is `user`. Never set from a request body, and **no API route changes it**: an admin is made directly in the database (README, "Making an admin"). A change takes effect on the user's next request. |
 | created_at | ISO 8601 UTC datetime string | server | |
 
@@ -408,6 +445,20 @@ Had rishab **not** shared the note with priya, the same request would get `404 n
   shares a note. Accepted: usernames are not secret, emails and notes are.
 - Admin moderation needs a note's id from somewhere else (e.g. a user report): admins can't browse notes.
 - The audit trail for admin deletes is only an application log line, not a database table.
+
+### Known security limitations (phase 6: sign in with Google)
+- **No linking, in either direction.** A Google sign-in whose email already has an account gets `409`
+  (accepted; see decision 0002), and a person who started with Google can't add a password later or link
+  a second Google account. There is no "unlink" either.
+- Registering with an email that a Google-only account holds still answers `202` (decision D7) but creates
+  nothing, so it can't be used to take that email over.
+- The person's email at Google is read once, at first sign-in. If they change it at Google, nothing
+  here follows (the account is tied to `sub`, so this is safe, just stale).
+- One sign-in attempt per browser: starting a second in another tab overwrites the flow cookie, and the
+  first tab then gets `400 invalid_oauth_state`.
+- Google's signing keys are fetched with a blocking call inside a normal (sync) route, with a 10-second timeout.
+- The refresh cookie is `Secure`, so over plain `http://localhost` it works only because browsers treat
+  localhost as secure. The redirect URI registered with Google must match `GOOGLE_REDIRECT_URI` exactly.
 
 ---
 

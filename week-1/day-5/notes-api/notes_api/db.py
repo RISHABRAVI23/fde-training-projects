@@ -81,9 +81,10 @@ class UserRow(Base):
     __table_args__ = (
         CheckConstraint("username ~ '^[a-z0-9_]{3,20}$'", name="username_format"),
         CheckConstraint("email = lower(email)", name="email_lowercase"),
-        # both set (a real account) or both empty (a user from before accounts existed)
+        # a password needs an email (login is by email). An email WITHOUT a password is a
+        # Google-only account (phase 6); neither is a user from before accounts existed.
         CheckConstraint(
-            "(email IS NULL) = (password_hash IS NULL)", name="account_complete"
+            "password_hash IS NULL OR email IS NOT NULL", name="password_needs_email"
         ),
         CheckConstraint("role IN ('user', 'admin')", name="role_values"),
     )
@@ -231,3 +232,24 @@ class PasswordResetTokenRow(Base):
     created_at: Mapped[datetime]
     expires_at: Mapped[datetime]
     used_at: Mapped[datetime | None]  # set once: the token is single-use (D6)
+
+
+class SocialIdentityRow(Base):
+    """One external login linked to one user: "Google's user <subject> is our user <user_id>".
+
+    Users are matched by (provider, subject), NEVER by email: an email address can change
+    owners, but Google's `sub` for an account never changes (threat model row 11).
+    """
+
+    __tablename__ = "social_identities"
+    __table_args__ = (
+        CheckConstraint("provider IN ('google')", name="provider_values"),
+        Index(None, "user_id"),
+    )
+
+    provider: Mapped[str] = mapped_column(primary_key=True)
+    subject: Mapped[str] = mapped_column(primary_key=True)  # the ID token's `sub`
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    created_at: Mapped[datetime]

@@ -103,6 +103,7 @@ def test_router_does_not_import_storage(path: Path) -> None:
         "permissions.py",
         "throttle.py",
         "mailer.py",
+        "google.py",  # httpx is allowed: it's an HTTP *client*, not the web framework
     ],
 )
 def test_inner_layers_import_no_web_or_storage(name: str) -> None:
