@@ -40,13 +40,23 @@ The promises every `NoteRepo` implementation must keep (in-memory and Postgres).
 
 ## update
 
-`update(note_id, *, title=None, body=None, tags=None) -> Note`
+`update(note_id, *, expected_version, title=None, body=None, tags=None) -> Note`
 
 - Normal case:
   - Updating `title`, `body` or `tags` returns a `Note` with the new value.
   - After `update`, `get(note_id)` returns a note equal to the returned one.
 - Missing id:
   - Raises `KeyError`, and no note is created.
+  - The id is checked before the version: a missing note raises `KeyError`, never `VersionConflictError`.
+- Versions (added in Week 2, Day 3):
+  - A new note has `version == 1`.
+  - Every update that really changes something raises `version` by exactly 1.
+  - An update that changes nothing leaves `version` (and `updated_at`) as they were.
+  - If `expected_version` is not the stored version, `update` raises `VersionConflictError`
+    (`expected` and `current` say which versions) and changes nothing. This is checked
+    first: it applies even when no field would change.
+  - Postgres only: a deadlock or serialization failure is retried up to 3 times; after that it
+    raises `RetriesExhaustedError` and changes nothing. The in-memory repo cannot collide.
 - What `None` means:
   - "Not sent": that field keeps its old value.
 - Edge values:

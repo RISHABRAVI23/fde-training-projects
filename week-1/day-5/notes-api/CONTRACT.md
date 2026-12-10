@@ -67,7 +67,7 @@ So only a note's owner can learn from a share route whether a username exists.
 `POST /notes`
 - Header: `Authorization: Bearer <access token>` (required).
 - Request body: `title` (required), `body`, `tags`. Any other field is rejected (section 4).
-- Success: `201 Created`, header `Location: /notes/<id>`, body: the full note, with `author` = the caller's username.
+- Success: `201 Created`, headers `Location: /notes/<id>` and `ETag: "1"`, body: the full note, with `author` = the caller's username.
 - Errors:
   - token missing, malformed, tampered, expired, or for an unknown user → `401 unauthenticated`
   - malformed JSON → `422 validation_error`
@@ -78,7 +78,8 @@ So only a note's owner can learn from a share route whether a username exists.
 ### 2.2 Get one note
 `GET /notes/{id}`
 - Header: `Authorization: Bearer <access token>` (required). The caller must be able to read the note.
-- Success: `200 OK`, body: the note.
+- Success: `200 OK`, header `ETag: "<version>"` (the note's version, e.g. `"3"`), body: the note.
+  Send that ETag back in `If-Match` when you edit (section 2.4).
 - Errors:
   - `401 unauthenticated`
   - no note with that id, **or one the caller can't read** → `404 note_not_found`
@@ -95,13 +96,18 @@ So only a note's owner can learn from a share route whether a username exists.
   |---|---|---|---|
   | offset | int | 0 | must be ≥ 0. Past the end → 200 with empty `items` |
   | limit | int | 20 | must be 1–100; outside that range → 422 (never silently capped) |
-  | q | string | none | a note matches if `q` appears in its title **or** body, case-insensitive (substring match) |
+  | q | string | none | **full-text search** on title and body (changed on Week 2 Day 3: it used to be a substring match). Matches whole **words**, ignoring case and word endings (`runs` finds `running`), not fragments (`mil` does not find `milk`). Filler words (`the`, `and`) are ignored. All words must match. A `"quoted phrase"` must appear in that order; `-word` excludes a word. Any text is accepted and never an error. Blank = no search. English only |
   | tag | string, repeatable: `?tag=a&tag=b` | none | lowercased before matching (tags are stored lowercase); duplicates ignored |
   | author | string | none | exact username match, case-insensitive. An unknown username → 200 with empty `items` (not 404) |
 
 - Filtering and sort order:
   - `q`, `tag` and `author` can be combined: a note must pass **every** filter given.
-  - Without `tag`: **newest first** by `created_at`; ties broken by `id`, descending.
+  - Without `tag` and without `q`: **newest first** by `created_at`; ties broken by `id`, descending.
+  - With `q`: **best match first** (a word in the title counts more than one in the body); equally good
+    matches are newest first. With `tag` too, the number of matching tags (below) is compared first.
+  - With `q`, every item also has `snippet`: an excerpt of the title and body with the matched words wrapped in
+    `«` `»`, e.g. `"fresh «milk» from the market"`. It is **plain text, not HTML**: show it as text, or escape it
+    first and then style the `«` `»`. Without `q` the `snippet` key is absent. Single-note responses never have it.
   - With `tag`: only notes with **at least one** of the given tags are returned. They are sorted by the
     **number of matching tags, most first** (all tags match → first, one fewer → next, and so on).
     Within the same number of matches: **newest first** by `created_at`; ties broken by `id`, descending.
@@ -118,12 +124,21 @@ So only a note's owner can learn from a share route whether a username exists.
 ### 2.4 Update a note
 `PATCH /notes/{id}`
 - Header: `Authorization: Bearer <access token>` (required). The caller must be the owner or an editor.
+- Header: `If-Match: "<version>"` (required): the version you read, i.e. the `ETag` from `GET /notes/{id}` or from the
+  last response. It must be a quoted positive integer (`"3"`). `*` and weak ETags (`W/"3"`) are not supported.
 - Request body: any of `title`, `body`, `tags`. Every field is optional. Fields that are left out are unchanged. Same rules as on create.
 - `tags`, when sent, **replaces** the whole list (`[]` clears it).
 - `updated_at` is set to the current time; `created_at` never changes.
-- Success: `200 OK`, body: the updated note.
+- Every real change raises the version by 1. If someone else changed the note after you read it, nothing is
+  written and you get `412`: GET the note again, re-apply your edit, and send the new ETag.
+- Success: `200 OK`, header `ETag: "<new version>"`, body: the updated note.
 - Errors:
   - `401 unauthenticated` (token missing or invalid)
+  - `400 invalid_if_match` (header present but not a quoted positive integer, including an empty one)
+  - `428 precondition_required` (no `If-Match` header). Checked before permissions, so it reveals nothing about the note.
+  - `412 precondition_failed` (the note's version is not the one you sent; the response carries the current `ETag`)
+  - `503 temporarily_unavailable` (the database kept aborting the edit because of other simultaneous changes, after
+    3 attempts; nothing was saved; has `Retry-After: 1`)
   - `403 forbidden` (the caller can read the note but only as a viewer)
   - `404 note_not_found` (no such note, or the caller can't read it)
   - `422 validation_error`
@@ -296,6 +311,7 @@ Every error, including validation errors, has this shape:
 
 | Status | code | When |
 |---|---|---|
+| 400 | `invalid_if_match` | `PATCH /notes/{id}` with an `If-Match` header that is not a quoted positive integer |
 | 400 | `invalid_oauth_state` | `GET /auth/google/callback` with a missing, broken or non-matching flow cookie or `state` |
 | 400 | `google_login_failed` | `GET /auth/google/callback` where the sign-in did not complete (same response for every reason) |
 | 400 | `invalid_reset_token` | `POST /auth/password-reset/confirm` with an unknown, used or expired token |
@@ -309,12 +325,15 @@ Every error, including validation errors, has this shape:
 | 405 | `method_not_allowed` | e.g. `PUT /notes/{id}` |
 | 409 | `account_exists` | `GET /auth/google/callback` where the Google account's email already belongs to an account here |
 | 409 | `username_taken` | `POST /auth/register` with a username that already exists |
+| 412 | `precondition_failed` | `PATCH /notes/{id}` where the note changed since the version in `If-Match` (has the current `ETag` header) |
 | 413 | `payload_too_large` | request body over the size limit |
 | 415 | `unsupported_media_type` | POST, PUT or PATCH with a Content-Type other than `application/json` |
 | 422 | `validation_error` | bad JSON, missing or invalid fields, unknown fields, bad query values |
 | 422 | `cannot_share_with_owner` | `PUT /notes/{id}/shares/{username}` naming the note's owner |
+| 428 | `precondition_required` | `PATCH /notes/{id}` without an `If-Match` header |
 | 429 | `too_many_attempts` | `POST /auth/login` after too many failed logins (has a `Retry-After` header) |
 | 500 | `internal_error` | an unhandled server error (no internal details leaked) |
+| 503 | `temporarily_unavailable` | an edit that kept colliding with other simultaneous changes after 3 attempts (has `Retry-After: 1`; nothing was saved) |
 
 ## 4. Other rules
 - Unknown fields in a request body: **rejected** (422).
@@ -371,6 +390,7 @@ Request (the caller is `priya`; the note's author is `rishab`, who shared it wit
 PATCH /notes/0193a5c3-1d2e-7f4a-8b5c-6d7e8f9a0b1c HTTP/1.1
 Content-Type: application/json
 Authorization: Bearer <priya's access token>
+If-Match: "1"
 
 {"title": "Hacked"}
 ```

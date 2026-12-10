@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from tests.conftest import make_user
-from tests.helpers import TEST_PASSWORD
+from tests.helpers import TEST_PASSWORD, if_match
 
 Headers = dict[str, str]
 
@@ -72,8 +72,12 @@ def test_unshared_note_looks_exactly_like_a_missing_one(
     note_id = create(client, rishab)
     missing_id = str(uuid.uuid4())
     for method in ("GET", "PATCH", "DELETE"):
-        hidden = client.request(method, f"/notes/{note_id}", json={}, headers=priya)
-        missing = client.request(method, f"/notes/{missing_id}", json={}, headers=priya)
+        hidden = client.request(
+            method, f"/notes/{note_id}", json={}, headers=if_match(priya)
+        )
+        missing = client.request(
+            method, f"/notes/{missing_id}", json={}, headers=if_match(priya)
+        )
         assert (hidden.status_code, missing.status_code) == (404, 404), method
         assert hidden.json() == not_found_body(note_id)
         assert missing.json() == not_found_body(missing_id)
@@ -121,7 +125,9 @@ def test_viewer_can_read_but_gets_403_for_changes(
     note_id = create(client, rishab)
     share(client, rishab, note_id, "priya", "viewer")
     assert client.get(f"/notes/{note_id}", headers=priya).status_code == 200
-    edit = client.patch(f"/notes/{note_id}", json={"title": "x"}, headers=priya)
+    edit = client.patch(
+        f"/notes/{note_id}", json={"title": "x"}, headers=if_match(priya)
+    )
     assert (edit.status_code, edit.json()["error"]["code"]) == (403, "forbidden")
     assert client.delete(f"/notes/{note_id}", headers=priya).status_code == 403
     assert client.get(f"/notes/{note_id}/shares", headers=priya).status_code == 403
@@ -133,7 +139,9 @@ def test_editor_can_edit_but_not_delete_or_reshare(
     make_user(client, "sam")
     note_id = create(client, rishab)
     share(client, rishab, note_id, "priya", "editor")
-    edit = client.patch(f"/notes/{note_id}", json={"title": "edited"}, headers=priya)
+    edit = client.patch(
+        f"/notes/{note_id}", json={"title": "edited"}, headers=if_match(priya)
+    )
     assert (edit.status_code, edit.json()["title"]) == (200, "edited")
     assert client.delete(f"/notes/{note_id}", headers=priya).status_code == 403
     assert share(client, priya, note_id, "sam", "editor").status_code == 403
@@ -196,7 +204,9 @@ def test_admin_can_delete_but_not_read_or_edit(
 
     assert client.get(f"/notes/{note_id}", headers=boss).status_code == 404
     assert client.get("/notes", headers=boss).json()["total"] == 0
-    edit = client.patch(f"/notes/{note_id}", json={"title": "x"}, headers=boss)
+    edit = client.patch(
+        f"/notes/{note_id}", json={"title": "x"}, headers=if_match(boss)
+    )
     assert edit.status_code == 404
 
     # no caplog.at_level here: the line must get through with the app's OWN log settings

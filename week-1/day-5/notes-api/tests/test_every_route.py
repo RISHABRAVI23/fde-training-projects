@@ -13,6 +13,7 @@ from notes_api.main import app
 from notes_api.routers import auth, notes
 
 from tests.conftest import make_user
+from tests.helpers import if_match
 
 Route = tuple[str, str]  # (method, path template)
 
@@ -63,7 +64,9 @@ def call(
     method, path = route
     # every write gets a JSON body, so the 415 check never answers before the auth check
     body = BODIES.get(route, {}) if method in {"POST", "PUT", "PATCH"} else None
-    return client.request(method, fill(path, note_id), json=body, headers=headers)
+    return client.request(
+        method, fill(path, note_id), json=body, headers=if_match(headers)
+    )
 
 
 # ---------- the lists stay complete ----------

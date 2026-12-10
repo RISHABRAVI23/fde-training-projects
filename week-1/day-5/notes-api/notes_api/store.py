@@ -10,7 +10,7 @@ import builtins
 import threading
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
@@ -51,6 +51,12 @@ class Note:
     tags: tuple[str, ...]  # a tuple, so a stored Note can't be changed from outside
     created_at: datetime
     updated_at: datetime
+    version: int = (
+        1  # starts at 1, +1 on every real change; the API sends it as the ETag
+    )
+    # Only on search hits (list with q): an excerpt with the matched words wrapped in « ».
+    # PLAIN TEXT, not HTML. compare=False: a hit still equals the same note fetched normally.
+    snippet: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -71,6 +77,17 @@ class EmailTakenError(Exception):
 
 class IdentityTakenError(Exception):
     """This external login (provider, subject) is already linked to a user."""
+
+
+class VersionConflictError(Exception):
+    """An edit was based on an older version of the note than the one stored (a lost update
+    avoided): somebody else changed the note after the caller read it."""
+
+    def __init__(self, note_id: uuid.UUID, expected: int, current: int) -> None:
+        super().__init__(f"note {note_id}: expected version {expected}, is {current}")
+        self.note_id = note_id
+        self.expected = expected
+        self.current = current
 
 
 @dataclass(frozen=True)
@@ -187,19 +204,35 @@ class UserRepo(Protocol):
 
 
 class NoteRepo(Protocol):
+    # actor_id (create, update, delete): who is doing it, for the audit log. Only the Postgres
+    # repo keeps an audit log; the in-memory one accepts the argument and ignores it.
     def create(
-        self, *, author: str, title: str, body: str, tags: Iterable[str]
+        self,
+        *,
+        author: str,
+        title: str,
+        body: str,
+        tags: Iterable[str],
+        actor_id: uuid.UUID | None = None,
     ) -> Note: ...
     def get(self, note_id: uuid.UUID) -> Note | None: ...
     def update(
         self,
         note_id: uuid.UUID,
         *,
+        expected_version: int,
         title: str | None = None,
         body: str | None = None,
         tags: Iterable[str] | None = None,
-    ) -> Note: ...
-    def delete(self, note_id: uuid.UUID) -> bool: ...
+        actor_id: uuid.UUID | None = None,
+    ) -> Note:
+        """Raises KeyError if the note doesn't exist, VersionConflictError if its version is
+        not `expected_version` (checked FIRST, even when nothing else would change)."""
+        ...
+
+    def delete(
+        self, note_id: uuid.UUID, *, actor_id: uuid.UUID | None = None
+    ) -> bool: ...
     def list(
         self,
         *,
@@ -315,7 +348,13 @@ class NoteStore:
         self._lock = threading.Lock()
 
     def create(
-        self, *, author: str, title: str, body: str, tags: Iterable[str]
+        self,
+        *,
+        author: str,
+        title: str,
+        body: str,
+        tags: Iterable[str],
+        actor_id: uuid.UUID | None = None,  # ignored: no audit log here
     ) -> Note:
         now = self._clock()
         note = Note(
@@ -339,17 +378,22 @@ class NoteStore:
         self,
         note_id: uuid.UUID,
         *,
+        expected_version: int,
         title: str | None = None,
         body: str | None = None,
         tags: Iterable[str] | None = None,
+        actor_id: uuid.UUID | None = None,  # ignored: no audit log here
     ) -> Note:
         """Apply only the fields that were given (None = "not sent").
 
-        updated_at changes only if at least one value actually changed.
-        Raises KeyError if the note doesn't exist.
+        updated_at and version change only if at least one value actually changed.
+        Raises KeyError if the note doesn't exist, VersionConflictError if the stored version
+        is not expected_version.
         """
         with self._lock:
             note = self._notes[note_id]
+            if note.version != expected_version:
+                raise VersionConflictError(note_id, expected_version, note.version)
             changes: dict[str, object] = {}
             if title is not None and title != note.title:
                 changes["title"] = title
@@ -362,12 +406,17 @@ class NoteStore:
             if not changes:
                 return note
             # replace() builds a NEW frozen Note with some fields changed
-            updated = replace(note, **changes, updated_at=self._clock())  # type: ignore[arg-type]
+            updated = replace(
+                note,
+                **changes,  # type: ignore[arg-type]
+                updated_at=self._clock(),
+                version=note.version + 1,
+            )
             self._notes[note_id] = updated
             return updated
 
-    def delete(self, note_id: uuid.UUID) -> bool:
-        """Remove the note; return False if it didn't exist."""
+    def delete(self, note_id: uuid.UUID, *, actor_id: uuid.UUID | None = None) -> bool:
+        """Remove the note; return False if it didn't exist. (actor_id is ignored here.)"""
         with self._lock:
             self._shares.pop(note_id, None)  # like ON DELETE CASCADE
             return self._notes.pop(note_id, None) is not None

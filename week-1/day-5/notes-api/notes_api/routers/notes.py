@@ -1,15 +1,18 @@
 """Routes under /notes."""
 
+import re
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 
 from notes_api.deps import authed_body_of, current_user, get_note_service
+from notes_api.errors import APIError
 from notes_api.routers.openapi import json_body_docs
 from notes_api.schemas import (
     NoteCreate,
     NoteList,
+    NoteListItem,
     NoteOut,
     NoteUpdate,
     ShareIn,
@@ -23,6 +26,39 @@ router = APIRouter()
 
 Notes = Annotated[NoteService, Depends(get_note_service)]
 CurrentUser = Annotated[User, Depends(current_user)]
+
+
+# A strong ETag holding the note's version: a quoted positive integer, e.g. "3".
+# Weak ETags (W/"3") and "*" are deliberately not accepted.
+_IF_MATCH = re.compile(r'"([1-9][0-9]*)"')
+
+
+def _etag(note: Note) -> str:
+    return f'"{note.version}"'
+
+
+def _expected_version(if_match: str | None) -> int:
+    """The version the client says it read, from the If-Match header.
+
+    Missing -> 428 (the client must say which version it edits). Present but not a quoted
+    positive integer -> 400. This looks only at the header, never at the note, so it tells an
+    outsider nothing about whether a note exists.
+    """
+    if if_match is None:
+        raise APIError(
+            428,
+            "precondition_required",
+            'Send the version you are editing in the If-Match header, e.g. If-Match: "3" '
+            "(the ETag from GET /notes/{id}).",
+        )
+    match = _IF_MATCH.fullmatch(if_match)
+    if match is None:
+        raise APIError(
+            400,
+            "invalid_if_match",
+            'If-Match must be a quoted version number such as "3".',
+        )
+    return int(match.group(1))
 
 
 def _out(note: Note) -> NoteOut:
@@ -51,10 +87,11 @@ def create_note(
 ) -> NoteOut:
     note = notes.create(user, title=payload.title, body=payload.body, tags=payload.tags)
     response.headers["Location"] = f"/notes/{note.id}"
+    response.headers["ETag"] = _etag(note)
     return _out(note)
 
 
-@router.get("/notes", response_model=NoteList)
+@router.get("/notes", response_model=NoteList, response_model_exclude_none=True)
 def list_notes(
     user: CurrentUser,
     notes: Notes,
@@ -68,13 +105,20 @@ def list_notes(
         user, q=q, tags=tag or [], author=author, offset=offset, limit=limit
     )
     return NoteList(
-        items=[_out(n) for n in page], offset=offset, limit=limit, total=total
+        items=[NoteListItem(**_out(n).model_dump(), snippet=n.snippet) for n in page],
+        offset=offset,
+        limit=limit,
+        total=total,
     )
 
 
 @router.get("/notes/{note_id}", response_model=NoteOut)
-def get_note(note_id: uuid.UUID, user: CurrentUser, notes: Notes) -> NoteOut:
-    return _out(notes.get(note_id, user))
+def get_note(
+    note_id: uuid.UUID, user: CurrentUser, notes: Notes, response: Response
+) -> NoteOut:
+    note = notes.get(note_id, user)
+    response.headers["ETag"] = _etag(note)
+    return _out(note)
 
 
 @router.patch(
@@ -87,15 +131,20 @@ def update_note(
     user: CurrentUser,
     payload: Annotated[NoteUpdate, Depends(authed_body_of(NoteUpdate))],
     notes: Notes,
+    response: Response,
+    if_match: Annotated[str | None, Header()] = None,
 ) -> NoteOut:
+    expected_version = _expected_version(if_match)
     sent = payload.model_fields_set  # only the fields the client actually sent
     updated = notes.update(
         note_id,
         user,
+        expected_version=expected_version,
         title=payload.title if "title" in sent else None,
         body=payload.body if "body" in sent else None,
         tags=payload.tags if "tags" in sent else None,
     )
+    response.headers["ETag"] = _etag(updated)
     return _out(updated)
 
 

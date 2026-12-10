@@ -70,7 +70,7 @@ def test_delete_then_get_and_delete_again(notes: NoteStore) -> None:
 
 def test_update_changes_only_sent_fields_and_bumps_updated_at(notes: NoteStore) -> None:
     original = notes.create(author="rishab", title="old", body="keep", tags=["a"])
-    updated = notes.update(original.id, title="new")
+    updated = notes.update(original.id, expected_version=original.version, title="new")
     assert (updated.title, updated.body, updated.tags) == ("new", "keep", ("a",))
     assert updated.created_at == original.created_at
     assert updated.updated_at > original.updated_at
@@ -78,19 +78,26 @@ def test_update_changes_only_sent_fields_and_bumps_updated_at(notes: NoteStore) 
 
 def test_update_with_nothing_or_same_values_keeps_updated_at(notes: NoteStore) -> None:
     original = notes.create(author="rishab", title="same", body="", tags=["a"])
-    assert notes.update(original.id) == original  # {} -> unchanged
+    assert (
+        notes.update(original.id, expected_version=original.version) == original
+    )  # {} -> unchanged
     # same values -> unchanged
-    assert notes.update(original.id, title="same", tags=["a"]) == original
+    assert (
+        notes.update(
+            original.id, expected_version=original.version, title="same", tags=["a"]
+        )
+        == original
+    )
 
 
 def test_update_empty_tags_clears_them(notes: NoteStore) -> None:
     note_id = add(notes, "t", "a", "b")
-    assert notes.update(note_id, tags=[]).tags == ()
+    assert notes.update(note_id, expected_version=1, tags=[]).tags == ()
 
 
 def test_update_missing_note_raises_key_error(notes: NoteStore) -> None:
     with pytest.raises(KeyError):
-        notes.update(uuid.uuid4(), title="x")
+        notes.update(uuid.uuid4(), expected_version=1, title="x")
 
 
 # ---------- list: order and pagination ----------

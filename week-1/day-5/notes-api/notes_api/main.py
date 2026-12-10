@@ -20,12 +20,15 @@ from notes_api.errors import (
     handle_http_error,
     handle_not_allowed,
     handle_note_not_found,
+    handle_retries_exhausted,
     handle_share_with_owner,
     handle_unexpected_error,
     handle_user_not_found,
     handle_validation_error,
+    handle_version_conflict,
 )
 from notes_api.google import load_google_settings
+from notes_api.retry import RetriesExhaustedError
 from notes_api.routers import auth, notes
 from notes_api.security import load_jwt_secret
 from notes_api.services import (
@@ -34,6 +37,7 @@ from notes_api.services import (
     NoteNotFoundError,
     UserNotFoundError,
 )
+from notes_api.store import VersionConflictError
 
 
 @asynccontextmanager
@@ -73,6 +77,8 @@ app = FastAPI(title="Notes API", version="1", lifespan=lifespan)
 
 app.add_exception_handler(APIError, handle_api_error)
 app.add_exception_handler(NoteNotFoundError, handle_note_not_found)
+app.add_exception_handler(VersionConflictError, handle_version_conflict)
+app.add_exception_handler(RetriesExhaustedError, handle_retries_exhausted)
 app.add_exception_handler(NotAllowedError, handle_not_allowed)
 app.add_exception_handler(UserNotFoundError, handle_user_not_found)
 app.add_exception_handler(CannotShareWithOwnerError, handle_share_with_owner)

@@ -11,7 +11,7 @@ from notes_api.main import app
 from notes_api.store import User
 
 from tests.conftest import make_user
-from tests.helpers import TEST_DATABASE_URL, TEST_JWT_SECRET
+from tests.helpers import TEST_DATABASE_URL, TEST_JWT_SECRET, if_match
 
 JSON = {"Content-Type": "application/json"}
 
@@ -272,7 +272,9 @@ def test_list_offset_past_end_is_empty_200(client: TestClient) -> None:
 def test_patch_changes_only_sent_fields(client: TestClient) -> None:
     me = make_user(client)
     note = create(client, me, title="old", body="keep", tags=["a"])
-    response = client.patch(f"/notes/{note['id']}", json={"title": "new"}, headers=me)
+    response = client.patch(
+        f"/notes/{note['id']}", json={"title": "new"}, headers=if_match(me)
+    )
     assert response.status_code == 200
     updated = response.json()
     assert (updated["title"], updated["body"], updated["tags"]) == (
@@ -287,7 +289,7 @@ def test_patch_changes_only_sent_fields(client: TestClient) -> None:
 def test_patch_empty_body_200_unchanged(client: TestClient) -> None:
     me = make_user(client)
     note = create(client, me)
-    response = client.patch(f"/notes/{note['id']}", json={}, headers=me)
+    response = client.patch(f"/notes/{note['id']}", json={}, headers=if_match(me))
     assert response.status_code == 200
     assert response.json() == note  # updated_at did NOT change
 
@@ -295,7 +297,9 @@ def test_patch_empty_body_200_unchanged(client: TestClient) -> None:
 def test_patch_tags_empty_list_clears(client: TestClient) -> None:
     me = make_user(client)
     note = create(client, me, tags=["a", "b"])
-    response = client.patch(f"/notes/{note['id']}", json={"tags": []}, headers=me)
+    response = client.patch(
+        f"/notes/{note['id']}", json={"tags": []}, headers=if_match(me)
+    )
     assert response.json()["tags"] == []
 
 
@@ -312,7 +316,7 @@ def test_patch_someone_elses_unshared_note_404(client: TestClient) -> None:
     note = create(client, rishab)
     priya = make_user(client, "priya")
     response = client.patch(
-        f"/notes/{note['id']}", json={"title": "Hacked"}, headers=priya
+        f"/notes/{note['id']}", json={"title": "Hacked"}, headers=if_match(priya)
     )
     assert response.status_code == 404
     assert code_of(response) == "note_not_found"
@@ -321,7 +325,7 @@ def test_patch_someone_elses_unshared_note_404(client: TestClient) -> None:
 
 def test_patch_unknown_note_404(client: TestClient) -> None:
     response = client.patch(
-        f"/notes/{uuid.uuid4()}", json={}, headers=make_user(client)
+        f"/notes/{uuid.uuid4()}", json={}, headers=if_match(make_user(client))
     )
     assert response.status_code == 404
 
@@ -447,7 +451,7 @@ def test_contract_example_3_viewer_cannot_edit(client: TestClient) -> None:
     priya = make_user(client, "priya")
     share(client, rishab, note["id"], "priya", "viewer")
     response = client.patch(
-        f"/notes/{note['id']}", json={"title": "Hacked"}, headers=priya
+        f"/notes/{note['id']}", json={"title": "Hacked"}, headers=if_match(priya)
     )
     assert response.status_code == 403
     assert response.json() == {

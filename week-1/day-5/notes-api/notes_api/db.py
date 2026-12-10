@@ -12,6 +12,7 @@ from typing import Any, ClassVar
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Computed,
     DateTime,
     Engine,
     ForeignKey,
@@ -23,6 +24,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
 )
+from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -30,6 +32,11 @@ from sqlalchemy.orm import (
     relationship,
     sessionmaker,
 )
+
+# The text-search language: it decides stemming ("running" -> "run") and which filler words are
+# dropped. The stored vector (notes.search_vec) and every search query MUST use the same one, or
+# words silently stop matching. Changing it needs a migration that rebuilds search_vec.
+SEARCH_CONFIG = "english"
 
 
 def database_url() -> str:
@@ -138,6 +145,9 @@ class NoteRow(Base):
     __table_args__ = (
         CheckConstraint("length(title) BETWEEN 1 AND 75", name="title_length"),
         CheckConstraint("length(body) <= 300", name="body_length"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        # full-text search: GIN maps each word to the notes containing it (see search_vec below)
+        Index("notes_search_vec_idx", "search_vec", postgresql_using="gin"),
         # the default sort, newest first (Postgres scans this index backwards)
         Index("notes_created_at_id_idx", "created_at", "id"),
         # the author filter: Postgres doesn't index foreign keys by itself
@@ -152,6 +162,21 @@ class NoteRow(Base):
     body: Mapped[str] = mapped_column(server_default="")
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
+    # Optimistic concurrency: bumped on every real change, exposed as the ETag. An edit must
+    # send the version it read (If-Match), so a stale edit is refused instead of overwriting.
+    version: Mapped[int] = mapped_column(server_default="1")
+    # The searchable form of the note, kept up to date BY POSTGRES (a generated column): a title
+    # match weighs more (A) than a body match (B). deferred: not loaded with the note, because
+    # nobody reads it in Python, and it is big. Never set it from code: it is computed.
+    search_vec: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(
+            f"setweight(to_tsvector('{SEARCH_CONFIG}', title), 'A') || "
+            f"setweight(to_tsvector('{SEARCH_CONFIG}', body), 'B')",
+            persisted=True,
+        ),
+        deferred=True,
+    )
 
     # Default loading is LAZY: touching note.author or note.tag_links runs a query
     # at that moment. That's what makes N+1 possible (see store_pg.list).
@@ -253,3 +278,49 @@ class SocialIdentityRow(Base):
         ForeignKey("users.id", ondelete="CASCADE")
     )
     created_at: Mapped[datetime]
+
+
+class AuditLogRow(Base):
+    """One row = one real change to a note: who, what kind, which fields, when.
+
+    Records WHICH fields changed, never their values: the note's text must not be copied into a
+    log that lives for months and outlives the note. No foreign keys on purpose: the log must
+    survive the deletion of the note and of the user.
+
+    The table is PARTITIONED BY RANGE on created_at (one child table per month, created by
+    notes_api.audit_log, not by the models). A primary key on a partitioned table must contain
+    the partition key, hence (id, created_at).
+    """
+
+    __tablename__ = "audit_log"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('create', 'update', 'delete')", name="action_values"
+        ),
+        # "the history of this note", newest last; also prunes by month through created_at
+        Index("audit_log_note_id_created_at_idx", "note_id", "created_at"),
+        {"postgresql_partition_by": "RANGE (created_at)"},
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(primary_key=True)
+    actor_id: Mapped[uuid.UUID | None]  # who did it (NULL = unknown, e.g. a script)
+    note_id: Mapped[uuid.UUID]
+    action: Mapped[str]
+    fields: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
+
+
+def include_in_migrations(
+    obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
+) -> bool:
+    """Alembic's include_object filter: ignore the monthly partitions (audit_log_2026_12, ...).
+
+    They exist in the database but are created by notes_api.audit_log, not by migrations or models,
+    so without this Alembic would see them as unknown tables that the models "forgot".
+    """
+    return not (
+        type_ == "table"
+        and reflected
+        and name is not None
+        and name.startswith("audit_log_")
+    )

@@ -8,7 +8,15 @@ import uuid
 from typing import Protocol
 
 import pytest
-from notes_api.store import Clock, IdFactory, Note, NoteRepo, NoteStore, Share
+from notes_api.store import (
+    Clock,
+    IdFactory,
+    Note,
+    NoteRepo,
+    NoteStore,
+    Share,
+    VersionConflictError,
+)
 from notes_api.store_pg import PgNoteStore, PgUserStore
 
 from tests.helpers import frozen_clock, ticking_clock
@@ -133,7 +141,13 @@ def test_update_changes_only_the_sent_field(
     repo: NoteRepo, title: str | None, body: str | None, tags: list[str] | None
 ) -> None:
     original, other = add(repo, "old", "a", body="old"), add(repo, "other")
-    updated = repo.update(original.id, title=title, body=body, tags=tags)
+    updated = repo.update(
+        original.id,
+        expected_version=original.version,
+        title=title,
+        body=body,
+        tags=tags,
+    )
     assert updated.title == (original.title if title is None else title)
     assert updated.body == (original.body if body is None else body)
     assert updated.tags == (original.tags if tags is None else tuple(tags))
@@ -146,15 +160,24 @@ def test_update_changes_only_the_sent_field(
 
 def test_update_without_a_real_change_changes_nothing(repo: NoteRepo) -> None:
     original = add(repo, "same", "a", body="b")
-    assert repo.update(original.id) == original
-    assert repo.update(original.id, title="same", body="b", tags=["a"]) == original
+    assert repo.update(original.id, expected_version=original.version) == original
+    assert (
+        repo.update(
+            original.id,
+            expected_version=original.version,
+            title="same",
+            body="b",
+            tags=["a"],
+        )
+        == original
+    )
     assert repo.get(original.id) == original
 
 
 @pytest.mark.parametrize("tags", [[], ["b", "a"]])
 def test_update_replaces_or_reorders_tags(repo: NoteRepo, tags: list[str]) -> None:
     original = add(repo, "t", "a", "b")
-    updated = repo.update(original.id, tags=tags)
+    updated = repo.update(original.id, expected_version=original.version, tags=tags)
     assert updated.tags == tuple(tags)
     assert updated.updated_at > original.updated_at
     assert repo.get(original.id) == updated
@@ -162,15 +185,71 @@ def test_update_replaces_or_reorders_tags(repo: NoteRepo, tags: list[str]) -> No
 
 def test_update_accepts_a_one_shot_iterable_of_tags(repo: NoteRepo) -> None:
     original = add(repo, "t", "x")
-    updated = repo.update(original.id, tags=(t for t in "ab"))
+    updated = repo.update(
+        original.id, expected_version=original.version, tags=(t for t in "ab")
+    )
     assert updated.tags == ("a", "b")
     assert repo.get(original.id) == updated
 
 
 def test_update_unknown_id_raises_and_creates_nothing(repo: NoteRepo) -> None:
     with pytest.raises(KeyError):
-        repo.update(uuid.uuid4(), title="x")
+        repo.update(uuid.uuid4(), expected_version=1, title="x")
     assert repo.list() == ([], 0)
+
+
+# ---------- update: versions (optimistic concurrency) ----------
+
+
+def test_a_new_note_is_version_1(repo: NoteRepo) -> None:
+    assert add(repo).version == 1
+
+
+def test_a_real_update_raises_the_version_by_one(repo: NoteRepo) -> None:
+    original = add(repo)
+    first = repo.update(original.id, expected_version=1, title="a")
+    second = repo.update(original.id, expected_version=2, title="b")
+    assert (first.version, second.version) == (2, 3)
+    assert repo.get(original.id) == second
+
+
+def test_an_update_that_changes_nothing_keeps_the_version(repo: NoteRepo) -> None:
+    original = add(repo, "same")
+    assert repo.update(original.id, expected_version=1, title="same").version == 1
+    assert repo.update(original.id, expected_version=1).version == 1
+
+
+def test_a_stale_version_is_refused_and_changes_nothing(repo: NoteRepo) -> None:
+    original = add(repo, "old")
+    current = repo.update(
+        original.id, expected_version=1, title="first"
+    )  # now version 2
+
+    with pytest.raises(VersionConflictError) as refused:
+        repo.update(original.id, expected_version=1, title="second")
+
+    assert (refused.value.expected, refused.value.current) == (1, 2)
+    assert repo.get(original.id) == current  # the first edit survived
+
+
+def test_a_wrong_version_is_refused_even_when_nothing_would_change(
+    repo: NoteRepo,
+) -> None:
+    original = add(repo, "same")
+    with pytest.raises(VersionConflictError):
+        repo.update(original.id, expected_version=99)  # no fields: still refused
+    with pytest.raises(VersionConflictError):
+        repo.update(
+            original.id, expected_version=99, title="same"
+        )  # same value: still refused
+    assert repo.get(original.id) == original
+
+
+def test_a_missing_note_is_not_found_before_the_version_is_checked(
+    repo: NoteRepo,
+) -> None:
+    with pytest.raises(KeyError):  # KeyError, NOT VersionConflictError
+        repo.update(uuid.uuid4(), expected_version=99, title="x")
 
 
 # ---------- list ----------
@@ -208,18 +287,14 @@ def test_list_author_matches_whole_name_ignoring_case(repo: NoteRepo) -> None:
 
 
 def test_list_q_matches_title_or_body_ignoring_case(repo: NoteRepo) -> None:
+    """Only WHICH notes match is promised here, not their order or how loosely words match:
+    Postgres ranks (title before body) and stems words, the in-memory repo does neither.
+    The Postgres search rules live in test_search_pg.py."""
     add(repo, "Buy MILK")
     add(repo, "groceries", body="milk and eggs")
     add(repo, "unrelated")
     page, total = repo.list(q="Milk")
-    assert (titles(page), total) == (["groceries", "Buy MILK"], 2)
-
-
-@pytest.mark.parametrize("symbol", ["%", "_", "\\"])
-def test_list_q_treats_symbols_literally(repo: NoteRepo, symbol: str) -> None:
-    add(repo, f"has {symbol} here")
-    add(repo, "plain")
-    assert titles(repo.list(q=symbol)[0]) == [f"has {symbol} here"]
+    assert (sorted(titles(page)), total) == (["Buy MILK", "groceries"], 2)
 
 
 def test_list_tags_match_any_and_rank_by_match_count(repo: NoteRepo) -> None:

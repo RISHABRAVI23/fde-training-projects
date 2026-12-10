@@ -30,7 +30,11 @@ def test_models_create_the_expected_schema() -> None:
                 "tag_id",
             ]
             checks = {c["name"] for c in insp.get_check_constraints("notes")}
-            assert checks == {"notes_title_length", "notes_body_length"}
+            assert checks == {
+                "notes_title_length",
+                "notes_body_length",
+                "notes_version_positive",
+            }
             assert {c["name"] for c in insp.get_check_constraints("users")} == {
                 "users_username_format",
                 "users_email_lowercase",

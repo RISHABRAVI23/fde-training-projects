@@ -10,14 +10,17 @@ Values passed in are assumed to be validated already (schemas.py).
 import builtins
 import uuid
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from notes_api.db import (
+    SEARCH_CONFIG,
+    AuditLogRow,
     NoteRow,
     NoteShareRow,
     NoteTagRow,
@@ -27,6 +30,7 @@ from notes_api.db import (
     TagRow,
     UserRow,
 )
+from notes_api.retry import run_with_retries
 from notes_api.store import (
     Clock,
     Credentials,
@@ -41,12 +45,33 @@ from notes_api.store import (
     ShareRole,
     User,
     UsernameTakenError,
+    VersionConflictError,
     utc_now,
 )
 
 USERNAME_UNIQUE = "users_username_key"  # the constraint names from the migrations
 EMAIL_UNIQUE = "users_email_key"
 IDENTITY_PK = "social_identities_pkey"
+
+# The text-search language of every query: the SAME one notes.search_vec was built with.
+# It is a constant from our own code (never user input), so writing it into the SQL is safe.
+SEARCH_REGCONFIG = literal_column(f"'{SEARCH_CONFIG}'::regconfig")
+# Snippet options: matched words get « » around them. Plain characters, NOT HTML tags, so a
+# note containing "<script>" can never turn into live markup just because it was searched.
+HEADLINE_OPTIONS = "StartSel=«, StopSel=», MinWords=8, MaxWords=25"
+
+# SQLSTATEs that mean "this transaction lost a collision with another one": 40P01 = deadlock
+# detected, 40001 = serialization failure. The work is fine; running it again usually works.
+COLLISION_SQLSTATES = frozenset({"40P01", "40001"})
+
+
+def is_collision(error: Exception) -> bool:
+    """Did Postgres abort this transaction only because it collided with another one?"""
+    return (
+        isinstance(error, DBAPIError)
+        and getattr(error.orig, "sqlstate", None) in COLLISION_SQLSTATES
+    )
+
 
 # EAGER LOADING: say up front which related rows we'll read, so SQLAlchemy fetches them in
 # batches instead of one query per note (lazy loading = the N+1 problem).
@@ -304,17 +329,53 @@ class PgRefreshTokenStore:
 
 class PgNoteStore:
     def __init__(
-        self, session: Session, clock: Clock = utc_now, new_id: IdFactory = uuid.uuid7
+        self,
+        session: Session,
+        clock: Clock = utc_now,
+        new_id: IdFactory = uuid.uuid7,
+        new_audit_id: IdFactory = uuid.uuid7,  # separate: audit rows must not use up note ids
     ) -> None:
         self._session = session
         self._clock = clock
         self._new_id = new_id
+        self._new_audit_id = new_audit_id
 
     # ---------- writes ----------
 
+    def _audit(
+        self,
+        action: str,
+        note_id: uuid.UUID,
+        actor_id: uuid.UUID | None,
+        fields: Iterable[str],
+        at: datetime,
+    ) -> None:
+        """Add an audit row to the CURRENT transaction (the caller commits).
+
+        Same session, same commit: the audit row and the change it describes are saved together
+        or not at all. Which fields changed, never their values (see db.AuditLogRow).
+        """
+        self._session.add(
+            AuditLogRow(
+                id=self._new_audit_id(),
+                created_at=at,
+                actor_id=actor_id,
+                note_id=note_id,
+                action=action,
+                fields=sorted(fields),
+            )
+        )
+
     def create(
-        self, *, author: str, title: str, body: str, tags: Iterable[str]
+        self,
+        *,
+        author: str,
+        title: str,
+        body: str,
+        tags: Iterable[str],
+        actor_id: uuid.UUID | None = None,
     ) -> Note:
+        """actor_id: who is doing it (defaults to the author, who is the one creating the note)."""
         author_id = self._session.scalar(
             select(UserRow.id).where(UserRow.username == author)
         )
@@ -328,9 +389,12 @@ class PgNoteStore:
             body=body,
             created_at=now,
             updated_at=now,
+            # set here, not left to the server default, so the row has it without a re-read
+            version=1,
         )
         self._session.add(row)
         row.tag_links = self._links_for(list(tags))
+        self._audit("create", row.id, actor_id or author_id, [], now)
         self._session.commit()
         return _note(row)
 
@@ -343,26 +407,73 @@ class PgNoteStore:
         self,
         note_id: uuid.UUID,
         *,
+        expected_version: int,
         title: str | None = None,
         body: str | None = None,
         tags: Iterable[str] | None = None,
+        actor_id: uuid.UUID | None = None,
     ) -> Note:
         """Apply only the fields that were given (None = "not sent").
 
-        updated_at changes only if at least one value actually changed.
-        Raises KeyError if the note doesn't exist (e.g. deleted a moment ago by another request).
+        updated_at and version change only if at least one value actually changed, and only a
+        real change is written to the audit log (actor_id = who did it).
+        Raises KeyError if the note doesn't exist (e.g. deleted a moment ago by another request),
+        VersionConflictError if the stored version is not expected_version, and
+        RetriesExhaustedError if the database kept aborting us in collisions with other
+        transactions (deadlock / serialization failure, retried up to 3 times).
         """
-        # FOR UPDATE locks the row until commit: a concurrent PATCH or DELETE waits instead of racing.
+        # `tags` may be a generator, which can be read only once, and we may run twice.
+        wanted_tags = None if tags is None else list(tags)
+        return run_with_retries(
+            lambda: self._update_once(
+                note_id,
+                expected_version=expected_version,
+                title=title,
+                body=body,
+                tags=wanted_tags,
+                actor_id=actor_id,
+            ),
+            is_retryable=is_collision,
+            # the failed transaction is dead: roll it back, then start over from the read
+            before_retry=self._session.rollback,
+            what=f"update note {note_id}",
+        )
+
+    def _update_once(
+        self,
+        note_id: uuid.UUID,
+        *,
+        expected_version: int,
+        title: str | None,
+        body: str | None,
+        tags: builtins.list[str] | None,
+        actor_id: uuid.UUID | None,
+    ) -> Note:
+        """One attempt at update(): lock, check the version, write, audit, commit."""
+        # FOR UPDATE locks the row until commit: a concurrent PATCH or DELETE waits instead of
+        # racing. The lock only covers THIS request; what covers the gap between the client's
+        # GET and its PATCH is the version check below.
+        # populate_existing: always take the row's values from the database, even if this session
+        # already loaded the note earlier (otherwise we could compare against a stale copy).
         row = self._session.scalar(
-            select(NoteRow).where(NoteRow.id == note_id).with_for_update()
+            select(NoteRow)
+            .where(NoteRow.id == note_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if row is None:
             raise KeyError(note_id)
-        changed = False
+        if row.version != expected_version:
+            current = row.version
+            self._session.rollback()  # release the row lock now, not when the request ends
+            raise VersionConflictError(note_id, expected_version, current)
+        changed: builtins.list[str] = []  # the names of the fields that really changed
         if title is not None and title != row.title:
-            row.title, changed = title, True
+            row.title = title
+            changed.append("title")
         if body is not None and body != row.body:
-            row.body, changed = body, True
+            row.body = body
+            changed.append("body")
         if tags is not None:
             new_tags = list(tags)
             if new_tags != _tag_names(row):
@@ -374,18 +485,36 @@ class PgNoteStore:
                 )
                 self._session.expire(row, ["tag_links"])
                 row.tag_links = self._links_for(new_tags)
-                changed = True
+                changed.append("tags")
         if changed:
-            row.updated_at = self._clock()
+            now = self._clock()
+            row.updated_at = now
+            # Safe as plain Python arithmetic: we hold the row lock and just checked the value.
+            row.version += 1
+            self._audit("update", note_id, actor_id, changed, now)
         self._session.commit()
         return _note(row)
 
-    def delete(self, note_id: uuid.UUID) -> bool:
-        """Remove the note (its tag links go with it: ON DELETE CASCADE). False if it didn't exist."""
-        result = self._session.execute(delete(NoteRow).where(NoteRow.id == note_id))
+    def delete(self, note_id: uuid.UUID, *, actor_id: uuid.UUID | None = None) -> bool:
+        """Remove the note (its tag links go with it: ON DELETE CASCADE). False if it didn't exist.
+
+        Only a delete that really removed a note is written to the audit log (actor_id = who).
+        """
+        # Lock the row first, so a delete that lost a race to another delete sees "gone" (False)
+        # instead of logging a second delete of the same note.
+        row = self._session.scalar(
+            select(NoteRow)
+            .where(NoteRow.id == note_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if row is None:
+            self._session.rollback()  # nothing to do: end the transaction
+            return False
+        self._session.delete(row)  # the tag links go with it (ON DELETE CASCADE)
+        self._audit("delete", note_id, actor_id, [], self._clock())
         self._session.commit()
-        deleted: int = result.rowcount  # type: ignore[attr-defined]  # DELETE results have a rowcount
-        return deleted > 0
+        return True
 
     # ---------- reads ----------
 
@@ -403,8 +532,11 @@ class PgNoteStore:
 
         - visible_to: only notes this username wrote or that are shared with them
         - author: exact username, case-insensitive
-        - q: substring of title OR body, case-insensitive (ILIKE, with %, _ and \\ escaped)
+        - q: full-text search on title and body (websearch syntax: "milk -oat", "exact phrase").
+          Matches WORDS after stemming, not fragments. Blank = no search. Every hit gets a
+          `snippet` (matched words wrapped in « »).
         - tags: notes with AT LEAST ONE of them, most matching tags first
+        - then, with q, best text match first (a title hit outweighs a body hit)
         - then newest first (created_at, then id, both descending)
         """
         conditions: builtins.list[ColumnElement[bool]] = []
@@ -426,16 +558,25 @@ class PgNoteStore:
                     select(UserRow.id).where(UserRow.username == author.lower())
                 )
             )
-        if q is not None:
-            pattern = f"%{_escape_like(q)}%"
-            conditions.append(
-                or_(
-                    NoteRow.title.ilike(pattern, escape="\\"),
-                    NoteRow.body.ilike(pattern, escape="\\"),
-                )
-            )
+        search = None if q is None else q.strip()
+        tsquery = None
+        if search:  # blank = no search at all (a bare search box shows everything)
+            # websearch_to_tsquery accepts what people type ("milk -oat", quotes for phrases) and
+            # never raises a syntax error. q travels as a bound parameter: never part of the SQL.
+            tsquery = func.websearch_to_tsquery(SEARCH_REGCONFIG, search)
+            conditions.append(NoteRow.search_vec.bool_op("@@")(tsquery))
 
-        page_stmt = select(NoteRow).where(*conditions)
+        if tsquery is None:
+            page_stmt = select(NoteRow).where(*conditions)
+        else:
+            # ts_headline cuts an excerpt around the matches (title and body together)
+            excerpt_of = func.concat_ws(
+                ". ", NoteRow.title, func.nullif(NoteRow.body, "")
+            )
+            snippet = func.ts_headline(
+                SEARCH_REGCONFIG, excerpt_of, tsquery, HEADLINE_OPTIONS
+            ).label("snippet")
+            page_stmt = select(NoteRow, snippet).where(*conditions)
         count_stmt = select(func.count()).select_from(NoteRow).where(*conditions)
 
         wanted = sorted({t.lower() for t in tags})
@@ -453,6 +594,12 @@ class PgNoteStore:
             ).order_by(matches.c.matches.desc())
             count_stmt = count_stmt.join(matches, matches.c.note_id == NoteRow.id)
 
+        if tsquery is not None:
+            # best match first (after tag matches): a title hit outweighs a body hit
+            page_stmt = page_stmt.order_by(
+                func.ts_rank(NoteRow.search_vec, tsquery).desc()
+            )
+
         # EAGER: without it, this is N+1 (see tests/test_query_count.py)
         page_stmt = (
             page_stmt.options(*EAGER)
@@ -460,9 +607,11 @@ class PgNoteStore:
             .offset(offset)
             .limit(limit)
         )
-        rows = self._session.scalars(page_stmt).all()
         total = self._session.scalar(count_stmt) or 0
-        return [_note(r) for r in rows], total
+        if tsquery is None:
+            return [_note(r) for r in self._session.scalars(page_stmt).all()], total
+        hits = self._session.execute(page_stmt).all()  # (note row, snippet) pairs
+        return [replace(_note(row), snippet=text) for row, text in hits], total
 
     # ---------- shares ----------
 
@@ -521,9 +670,13 @@ class PgNoteStore:
         if not names:
             return []
         # Upsert: concurrent requests adding the same new tag can't fail on the UNIQUE(name) constraint.
+        # Inserted A to Z, whatever order the caller listed them in: two requests with the same
+        # new tags in opposite order ([x, y] and [y, x]) could otherwise each lock one tag and
+        # wait for the other (a deadlock). Same order everywhere = no cycle. The note's own tag
+        # order (the `position` column) is untouched: that comes from `names` below.
         self._session.execute(
             insert(TagRow)
-            .values([{"name": n} for n in names])
+            .values([{"name": n} for n in sorted(set(names))])
             .on_conflict_do_nothing(index_elements=["name"])
         )
         # Load whole TagRow objects (not just ids), so link.tag is already set and
@@ -592,9 +745,5 @@ def _note(row: NoteRow) -> Note:
         tags=tuple(_tag_names(row)),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        version=row.version,
     )
-
-
-def _escape_like(text: str) -> str:
-    """Make %, _ and \\ in user input literal characters for LIKE (not wildcards)."""
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

@@ -56,3 +56,8 @@ class RecordingMailer(LogMailer):
     def send_password_reset(self, email: str, token: str) -> None:
         super().send_password_reset(email, token)
         self.sent.append((email, token))
+
+
+def if_match(headers: dict[str, str], version: int = 1) -> dict[str, str]:
+    """`headers` plus the If-Match a PATCH now needs. A note that was just created is version 1."""
+    return {**headers, "If-Match": f'"{version}"'}
