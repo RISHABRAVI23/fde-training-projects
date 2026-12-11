@@ -12,10 +12,16 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from notes_api.db import Base, NoteRow, TagRow, make_session_factory
+from notes_api.db import (
+    Base,
+    NoteRow,
+    TagRow,
+    include_in_migrations,
+    make_session_factory,
+)
 from notes_api.store import Note, UsernameTakenError
 from notes_api.store_pg import PgNoteStore, PgUserStore
-from sqlalchemy import Engine, func, select, text
+from sqlalchemy import Engine, event, func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -51,7 +57,11 @@ def run_together[T](first: Callable[[], T], second: Callable[[], T]) -> list[T]:
 def test_migrations_match_the_models(engine: Engine) -> None:
     """Fails if a model was changed without writing a migration for it."""
     with engine.connect() as conn:
-        assert compare_metadata(MigrationContext.configure(conn), Base.metadata) == []
+        # same filter as migrations/env.py: the monthly audit_log partitions are not model tables
+        context = MigrationContext.configure(
+            conn, opts={"include_object": include_in_migrations}
+        )
+        assert compare_metadata(context, Base.metadata) == []
 
 
 # ---------- transactions ----------
@@ -64,7 +74,7 @@ def test_writes_are_visible_to_another_session(
     with factory() as s:
         assert PgNoteStore(s).get(note.id) == note
     with factory() as s:
-        PgNoteStore(s).update(note.id, title="new")
+        PgNoteStore(s).update(note.id, expected_version=note.version, title="new")
     with factory() as s:
         found = PgNoteStore(s).get(note.id)
         assert found is not None and found.title == "new"
@@ -86,7 +96,9 @@ def test_failed_update_keeps_the_old_note(factory: "sessionmaker[Session]") -> N
     note = new_note(factory, "keep")
     with factory() as s, pytest.raises(IntegrityError):
         # the old tag links are deleted BEFORE the bad insert: the rollback must restore them
-        PgNoteStore(s).update(note.id, title="new", tags=["dup", "dup"])
+        PgNoteStore(s).update(
+            note.id, expected_version=note.version, title="new", tags=["dup", "dup"]
+        )
     with factory() as s:
         assert PgNoteStore(s).get(note.id) == note
 
@@ -117,6 +129,32 @@ def test_same_new_tag_at_once_both_succeed(factory: "sessionmaker[Session]") -> 
         assert s.scalar(select(func.count()).select_from(TagRow)) == 1
 
 
+def test_new_tag_rows_are_inserted_in_sorted_order(
+    factory: "sessionmaker[Session]", engine: Engine
+) -> None:
+    """Every transaction must create tag rows in the SAME order (A to Z), whatever order the
+    caller listed them in. Otherwise two requests with the same new tags in opposite order
+    ([x, y] and [y, x]) can each lock one tag and wait for the other: a deadlock.
+
+    The real deadlock needs two transactions to interleave inside one tiny INSERT, which is too
+    rare to reproduce in a test, so this checks the rule itself: the order of the INSERT."""
+    inserted: list[list[object]] = []
+
+    def spy(conn, cursor, statement, parameters, context, executemany):  # type: ignore[no-untyped-def]
+        if statement.startswith("INSERT INTO tags"):
+            values = parameters.values() if isinstance(parameters, dict) else parameters
+            inserted.append(list(values))
+
+    event.listen(engine, "before_cursor_execute", spy)
+    try:
+        note = new_note(factory, "b", "c", "a")
+    finally:
+        event.remove(engine, "before_cursor_execute", spy)
+
+    assert inserted == [["a", "b", "c"]]  # sorted for the INSERT...
+    assert note.tags == ("b", "c", "a")  # ...but the note keeps the caller's order
+
+
 def test_deleting_at_once_succeeds_only_once(
     factory: "sessionmaker[Session]",
 ) -> None:
@@ -136,4 +174,4 @@ def test_update_waits_for_a_locked_note(factory: "sessionmaker[Session]") -> Non
         other.execute(text("SET LOCAL lock_timeout = '300ms'"))  # give up, don't hang
         # An update that changes nothing writes nothing, so only FOR UPDATE can make it wait.
         with pytest.raises(OperationalError, match="lock timeout"):
-            PgNoteStore(other).update(note.id)
+            PgNoteStore(other).update(note.id, expected_version=note.version)

@@ -35,4 +35,4 @@ or **false positive**.
 ## Not checked here
 
 - Dependency vulnerabilities (a different tool: `pip-audit`).
-- Social login (phase 6): threat-model row 11 is still open.
+- Social login (phase 6): checked in phase 6, see threat-model rows 11 and 15. Not part of this phase 5 review.

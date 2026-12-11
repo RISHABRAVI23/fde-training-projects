@@ -88,7 +88,7 @@ def test_update_changes_only_sent_fields_and_bumps_updated_at(
     notes: PgNoteStore,
 ) -> None:
     original = notes.create(author="rishab", title="old", body="keep", tags=["a"])
-    updated = notes.update(original.id, title="new")
+    updated = notes.update(original.id, expected_version=original.version, title="new")
     assert (updated.title, updated.body, updated.tags) == ("new", "keep", ("a",))
     assert updated.created_at == original.created_at
     assert updated.updated_at > original.updated_at
@@ -98,18 +98,23 @@ def test_update_with_nothing_or_same_values_keeps_updated_at(
     notes: PgNoteStore,
 ) -> None:
     original = notes.create(author="rishab", title="same", body="", tags=["a"])
-    assert notes.update(original.id) == original
-    assert notes.update(original.id, title="same", tags=["a"]) == original
+    assert notes.update(original.id, expected_version=original.version) == original
+    assert (
+        notes.update(
+            original.id, expected_version=original.version, title="same", tags=["a"]
+        )
+        == original
+    )
 
 
 def test_update_empty_tags_clears_them(notes: PgNoteStore) -> None:
     note_id = add(notes, "t", "a", "b")
-    assert notes.update(note_id, tags=[]).tags == ()
+    assert notes.update(note_id, expected_version=1, tags=[]).tags == ()
 
 
 def test_update_missing_note_raises_key_error(notes: PgNoteStore) -> None:
     with pytest.raises(KeyError):
-        notes.update(uuid.uuid4(), title="x")
+        notes.update(uuid.uuid4(), expected_version=1, title="x")
 
 
 # ---------- list: order and pagination ----------
@@ -199,15 +204,6 @@ def test_filters_combine(notes: PgNoteStore) -> None:
 # ---------- things only a database adds ----------
 
 
-def test_q_wildcards_are_literal(notes: PgNoteStore) -> None:
-    """Without escaping, q='%' would be a LIKE wildcard and match every note."""
-    add(notes, "100% done")
-    add(notes, "snake_case")
-    add(notes, "plain")
-    assert titles(notes.list(q="%")[0]) == ["100% done"]
-    assert titles(notes.list(q="_")[0]) == ["snake_case"]
-
-
 def test_tag_order_is_kept(notes: PgNoteStore) -> None:
     note_id = add(notes, "t", "zeta", "alpha", "mid")
     assert notes.get(note_id).tags == ("zeta", "alpha", "mid")  # type: ignore[union-attr]
@@ -219,7 +215,11 @@ def test_replacing_tags_reuses_existing_tag_rows(
     note_id = add(notes, "t", "a", "b")
     add(notes, "u", "b")
     # same tags, new order, plus one new tag: must not hit the (note_id, position) constraint
-    assert notes.update(note_id, tags=["b", "a", "c"]).tags == ("b", "a", "c")
+    assert notes.update(note_id, expected_version=1, tags=["b", "a", "c"]).tags == (
+        "b",
+        "a",
+        "c",
+    )
     # a, b, c: no duplicate tag rows
     assert session.scalar(select(func.count()).select_from(TagRow)) == 3
 

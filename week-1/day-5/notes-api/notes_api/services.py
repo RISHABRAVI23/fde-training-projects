@@ -320,7 +320,7 @@ class NoteService:
 
     def create(self, user: User, *, title: str, body: str, tags: Iterable[str]) -> Note:
         return self._notes.create(
-            author=user.username, title=title, body=body, tags=tags
+            author=user.username, title=title, body=body, tags=tags, actor_id=user.id
         )
 
     def get(self, note_id: uuid.UUID, user: User) -> Note:
@@ -331,20 +331,30 @@ class NoteService:
         note_id: uuid.UUID,
         user: User,
         *,
+        expected_version: int,
         title: str | None = None,
         body: str | None = None,
         tags: Iterable[str] | None = None,
     ) -> Note:
+        """Raises NoteNotFoundError, NotAllowedError, and VersionConflictError (passed up
+        from the store: the edit was based on an older version of the note)."""
         self._authorize(note_id, user, permissions.can_edit)
         try:
-            return self._notes.update(note_id, title=title, body=body, tags=tags)
+            return self._notes.update(
+                note_id,
+                expected_version=expected_version,
+                title=title,
+                body=body,
+                tags=tags,
+                actor_id=user.id,
+            )
         except KeyError:
             # deleted by another request after the check above
             raise NoteNotFoundError(note_id) from None
 
     def delete(self, note_id: uuid.UUID, user: User) -> None:
         note = self._authorize(note_id, user, permissions.can_delete)
-        deleted = self._notes.delete(note_id)
+        deleted = self._notes.delete(note_id, actor_id=user.id)
         if deleted and not permissions.is_owner(user, note.author):
             # only an admin gets here (moderation). Ids only: never the note's content.
             # Logged AFTER the delete, so a delete that lost a race isn't recorded as done.

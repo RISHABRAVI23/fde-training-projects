@@ -9,7 +9,7 @@ alembic.ini, so the same migrations run against `notes`, `notes_test` or any oth
 from logging.config import fileConfig
 
 from alembic import context
-from notes_api.db import Base, database_url
+from notes_api.db import Base, database_url, include_in_migrations
 from sqlalchemy import create_engine, pool
 
 config = context.config
@@ -26,6 +26,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=database_url(),
         target_metadata=target_metadata,
+        include_object=include_in_migrations,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -37,7 +38,11 @@ def run_migrations_online() -> None:
     """Connect and run the migrations, all inside one transaction."""
     engine = create_engine(database_url(), poolclass=pool.NullPool)
     with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_in_migrations,
+        )
         with context.begin_transaction():
             context.run_migrations()
 

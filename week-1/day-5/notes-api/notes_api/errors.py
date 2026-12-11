@@ -8,7 +8,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from notes_api.retry import RetriesExhaustedError
 from notes_api.services import NoteNotFoundError, UserNotFoundError
+from notes_api.store import VersionConflictError
 
 
 class APIError(Exception):
@@ -57,6 +59,29 @@ async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
 async def handle_note_not_found(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, NoteNotFoundError)
     return error_response(404, "note_not_found", f"Note {exc.note_id} does not exist.")
+
+
+async def handle_version_conflict(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, VersionConflictError)
+    # Only reached after the permission check, so sending the current ETag leaks nothing.
+    return error_response(
+        412,
+        "precondition_failed",
+        "The note changed since you read it. GET it again, re-apply your edit, "
+        "and send the new ETag in If-Match.",
+        headers={"ETag": f'"{exc.current}"'},
+    )
+
+
+async def handle_retries_exhausted(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, RetriesExhaustedError)
+    # Not the client's fault and nothing was saved: asking again in a moment is the right move.
+    return error_response(
+        503,
+        "temporarily_unavailable",
+        "The server is busy with other changes to this data. Nothing was saved; try again.",
+        headers={"Retry-After": "1"},
+    )
 
 
 async def handle_not_allowed(request: Request, exc: Exception) -> JSONResponse:

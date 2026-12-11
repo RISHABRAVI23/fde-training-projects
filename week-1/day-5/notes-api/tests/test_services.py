@@ -50,7 +50,12 @@ def test_create_uses_the_callers_username(w: World) -> None:
 
 def test_owner_can_do_everything(w: World) -> None:
     note = w.note()
-    assert w.service.update(note.id, w.rishab, title="new").title == "new"
+    assert (
+        w.service.update(
+            note.id, w.rishab, expected_version=note.version, title="new"
+        ).title
+        == "new"
+    )
     w.service.share(note.id, w.rishab, username="priya", role="viewer")
     assert w.service.shares(note.id, w.rishab) == [Share("priya", "viewer")]
     w.service.delete(note.id, w.rishab)
@@ -66,7 +71,9 @@ def test_a_stranger_gets_not_found_for_everything(w: World) -> None:
     with pytest.raises(NoteNotFoundError):
         w.service.get(note.id, w.priya)
     with pytest.raises(NoteNotFoundError):
-        w.service.update(note.id, w.priya, title="hijacked")
+        w.service.update(
+            note.id, w.priya, expected_version=note.version, title="hijacked"
+        )
     with pytest.raises(NoteNotFoundError):
         w.service.delete(note.id, w.priya)
     with pytest.raises(NoteNotFoundError):
@@ -81,7 +88,9 @@ def test_a_viewer_can_read_but_not_change(w: World) -> None:
     w.service.share(note.id, w.rishab, username="priya", role="viewer")
     assert w.service.get(note.id, w.priya) == note
     with pytest.raises(NotAllowedError):
-        w.service.update(note.id, w.priya, title="hijacked")
+        w.service.update(
+            note.id, w.priya, expected_version=note.version, title="hijacked"
+        )
     with pytest.raises(NotAllowedError):
         w.service.delete(note.id, w.priya)
     with pytest.raises(NotAllowedError):
@@ -91,7 +100,12 @@ def test_a_viewer_can_read_but_not_change(w: World) -> None:
 def test_an_editor_can_edit_but_not_delete_or_share(w: World) -> None:
     note = w.note()
     w.service.share(note.id, w.rishab, username="priya", role="editor")
-    assert w.service.update(note.id, w.priya, body="edited").body == "edited"
+    assert (
+        w.service.update(
+            note.id, w.priya, expected_version=note.version, body="edited"
+        ).body
+        == "edited"
+    )
     with pytest.raises(NotAllowedError):
         w.service.delete(note.id, w.priya)
     with pytest.raises(NotAllowedError):
@@ -106,7 +120,9 @@ def test_admin_cannot_read_or_edit_someone_elses_note(w: World) -> None:
     with pytest.raises(NoteNotFoundError):
         w.service.get(note.id, w.admin)
     with pytest.raises(NoteNotFoundError):
-        w.service.update(note.id, w.admin, title="moderated")
+        w.service.update(
+            note.id, w.admin, expected_version=note.version, title="moderated"
+        )
 
 
 def test_admin_can_delete_a_note_they_cannot_read(
@@ -188,7 +204,7 @@ def test_unshare_removes_access(w: World) -> None:
 
 def test_missing_note_is_reported_before_permissions(w: World) -> None:
     with pytest.raises(NoteNotFoundError):
-        w.service.update(uuid.uuid4(), w.priya, title="x")
+        w.service.update(uuid.uuid4(), w.priya, expected_version=1, title="x")
     with pytest.raises(NoteNotFoundError):
         w.service.delete(uuid.uuid4(), w.priya)
 
@@ -206,4 +222,4 @@ def test_note_deleted_during_update_is_not_found() -> None:
     w = World(VanishingStore(clock=ticking_clock()))
     note = w.note()
     with pytest.raises(NoteNotFoundError):
-        w.service.update(note.id, w.rishab, title="new")
+        w.service.update(note.id, w.rishab, expected_version=note.version, title="new")

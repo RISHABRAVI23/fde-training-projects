@@ -155,8 +155,16 @@ class NoteOut(BaseModel):
     updated_at: Timestamp
 
 
+class NoteListItem(NoteOut):
+    """A note in a list. With ?q= it also has `snippet`: an excerpt with the matched words wrapped
+    in « ». PLAIN TEXT, not HTML: show it as text (or escape it first, then style the « »).
+    Without ?q= the key is left out entirely (the list route drops None fields)."""
+
+    snippet: str | None = None
+
+
 class NoteList(BaseModel):
-    items: list[NoteOut]
+    items: list[NoteListItem]
     offset: int
     limit: int
     total: int
