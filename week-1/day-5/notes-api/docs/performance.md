@@ -63,3 +63,18 @@ At this load the cache made no measurable difference.
 
 ## Did the cache earn its added complexity?
 Not really. the improvement of p50 from cached to uncached runs is negligible and very less to switch to the more complext model. this is probably because the requests still have to connect to the postgres once to confirm the permissions of the user.
+
+
+## After rate limiting
+
+Every logged-in request now makes one extra trip to Redis. Timed directly (500 calls each):
+
+| Operation | p50 | p95 |
+|---|---|---|
+| Redis `PING` (the trip alone) | 0.58 ms | 0.98 ms |
+| One rate limit check | 0.64 ms | 1.35 ms |
+
+A load test run afterwards had p50 54 ms and p95 170 ms (6496 requests, 0 failures). That is not
+a fair comparison with the runs above: login, which is mostly password hashing, was also more than
+twice as slow, and every endpoint had a stall of about 3.8 s. The cause of the slowness was not
+investigated.
