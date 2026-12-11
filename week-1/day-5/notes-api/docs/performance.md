@@ -62,3 +62,4 @@ so were search and list, which don't use it, so that is probably variation betwe
 At this load the cache made no measurable difference.
 
 ## Did the cache earn its added complexity?
+Not really. the improvement of p50 from cached to uncached runs is negligible and very less to switch to the more complext model. this is probably because the requests still have to connect to the postgres once to confirm the permissions of the user.
