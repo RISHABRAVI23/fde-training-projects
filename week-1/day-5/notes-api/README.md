@@ -127,6 +127,7 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 |---|---|
 | `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, `note_tags`, `note_shares`, `refresh_tokens`, `password_reset_tokens`, `social_identities`) |
 | `notes_api/redis_client.py` | the Redis connection (`REDIS_URL`) |
+| `notes_api/cache.py` | caches single notes for 60 s; permissions are never cached |
 | `notes_api/store_pg.py` | the Postgres stores: same methods as the in-memory ones, eager loading, ILIKE escaping, upserted tags |
 | `notes_api/store.py` | the `User`/`Note` dataclasses, the `UserRepo`/`NoteRepo` Protocols, the original in-memory stores |
 | `notes_api/deps.py` | one session per request, the stores, `current_user` (401), validated body (after auth) |

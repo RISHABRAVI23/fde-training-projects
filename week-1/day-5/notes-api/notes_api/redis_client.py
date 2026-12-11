@@ -3,6 +3,8 @@
 import os
 
 from redis import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 # A request must not hang because Redis is slow or gone: give up quickly instead.
 TIMEOUT_SECONDS = 0.5
@@ -26,4 +28,5 @@ def make_redis(url: str | None = None) -> Redis:
         decode_responses=True,
         socket_timeout=TIMEOUT_SECONDS,
         socket_connect_timeout=TIMEOUT_SECONDS,
+        retry=Retry(NoBackoff(), 0),  # no retries: they would multiply the wait
     )

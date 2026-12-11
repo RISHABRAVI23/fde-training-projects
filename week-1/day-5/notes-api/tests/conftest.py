@@ -6,6 +6,7 @@ from typing import Annotated
 import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
+from notes_api.cache import CachedNoteRepo
 from notes_api.db import make_engine, make_session_factory
 from notes_api.deps import (
     get_auth_throttle,
@@ -112,7 +113,7 @@ def client(
         return PgUserStore(session, clock=user_clock)
 
     def test_note_store(session: Annotated[Session, Depends(get_session)]) -> NoteRepo:
-        return PgNoteStore(session, clock=note_clock)
+        return CachedNoteRepo(PgNoteStore(session, clock=note_clock), redis)
 
     app.dependency_overrides[get_session] = test_session
     app.dependency_overrides[get_user_store] = test_user_store

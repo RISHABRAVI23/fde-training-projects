@@ -14,8 +14,10 @@ from typing import Annotated, TypeVar
 from fastapi import Depends, Header, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
+from redis import Redis
 from sqlalchemy.orm import Session, sessionmaker
 
+from notes_api.cache import CachedNoteRepo
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
 from notes_api.google import (
@@ -25,6 +27,7 @@ from notes_api.google import (
     make_google_client,
 )
 from notes_api.mailer import LogMailer, Mailer
+from notes_api.redis_client import make_redis
 from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
 from notes_api.services import AuthService, NoteService
 from notes_api.store import (
@@ -69,8 +72,16 @@ def get_user_store(session: Annotated[Session, Depends(get_session)]) -> UserRep
     return PgUserStore(session)
 
 
-def get_note_store(session: Annotated[Session, Depends(get_session)]) -> NoteRepo:
-    return PgNoteStore(session)
+@cache  # one Redis client (and its connection pool) for the whole process
+def get_redis() -> Redis:
+    return make_redis()
+
+
+def get_note_store(
+    session: Annotated[Session, Depends(get_session)],
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> NoteRepo:
+    return CachedNoteRepo(PgNoteStore(session), redis)
 
 
 def get_note_service(
