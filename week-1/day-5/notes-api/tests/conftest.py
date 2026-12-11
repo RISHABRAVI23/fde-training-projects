@@ -17,10 +17,12 @@ from notes_api.deps import (
     get_user_store,
 )
 from notes_api.main import app
+from notes_api.redis_client import make_redis
 from notes_api.security import TokenCodec
 from notes_api.store import NoteRepo, UserRepo
 from notes_api.store_pg import PgNoteStore, PgUserStore
 from notes_api.throttle import AuthThrottle
+from redis import Redis
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
@@ -28,6 +30,7 @@ from tests.helpers import (
     TEST_DATABASE_URL,
     TEST_JWT_SECRET,
     TEST_PASSWORD,
+    TEST_REDIS_URL,
     MovableClock,
     RecordingMailer,
     ticking_clock,
@@ -62,6 +65,15 @@ def session(engine: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture
+def redis() -> Iterator[Redis]:
+    """The test Redis database, emptied before each test."""
+    client = make_redis(TEST_REDIS_URL)
+    client.flushdb()  # only database 15, not the app's data
+    yield client
+    client.close()
+
+
+@pytest.fixture
 def clock() -> MovableClock:
     """The refresh-token clock. Request this fixture to move time forward in a test."""
     return MovableClock()
@@ -79,12 +91,14 @@ def client(
     monkeypatch: pytest.MonkeyPatch,
     clock: MovableClock,
     mailbox: RecordingMailer,
+    redis: Redis,
 ) -> Iterator[TestClient]:
     """The real app, talking to an EMPTY notes_test database through the Postgres stores."""
     # The app checks JWT_SECRET at startup; monkeypatch undoes this after the test.
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     # also checked at startup; the stores below use the test engine whatever it says
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
     empty_database(engine)
     factory = make_session_factory(engine)
     # ticking clocks: every write is 1 s later, so a changed updated_at is visible

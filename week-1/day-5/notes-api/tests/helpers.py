@@ -10,6 +10,9 @@ TEST_DATABASE_URL = os.environ.get(
     "postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes_test",
 )
 
+# Redis database number 15: tests empty it, so it must not be the one the app uses (0).
+TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+
 # A test-only signing key (never used outside tests). 32+ characters, as the app requires.
 TEST_JWT_SECRET = "test-only-secret-never-use-in-production-0123456789"
 TEST_PASSWORD = "correct horse battery staple"

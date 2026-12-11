@@ -1,6 +1,7 @@
 """The FastAPI app: middleware, error handlers and routers. Run with:  uvicorn notes_api.main:app --reload
 
-JWT_SECRET must be set (at least 32 characters), or the app refuses to start.
+JWT_SECRET (at least 32 characters), DATABASE_URL and REDIS_URL must be set, or the app
+refuses to start.
 """
 
 import logging
@@ -28,6 +29,7 @@ from notes_api.errors import (
     handle_version_conflict,
 )
 from notes_api.google import load_google_settings
+from notes_api.redis_client import redis_url
 from notes_api.retry import RetriesExhaustedError
 from notes_api.routers import auth, notes
 from notes_api.security import load_jwt_secret
@@ -45,6 +47,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fail at STARTUP, loudly, rather than on the first login (or worse, with a default secret).
     load_jwt_secret()
     database_url()
+    redis_url()
     load_google_settings()  # optional, but half a configuration is an error
     yield
 
