@@ -81,7 +81,11 @@ def get_note_store(
     session: Annotated[Session, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
 ) -> NoteRepo:
-    return CachedNoteRepo(PgNoteStore(session), redis)
+    store = PgNoteStore(session)
+    # NOTE_CACHE=off skips the cache, so a load test can compare with and without it
+    if os.environ.get("NOTE_CACHE") == "off":
+        return store
+    return CachedNoteRepo(store, redis)
 
 
 def get_note_service(

@@ -8,9 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 from notes_api.cache import CachedNoteRepo, note_key
+from notes_api.deps import get_note_store
 from notes_api.redis_client import make_redis
 from notes_api.store import Note, NoteStore, VersionConflictError
+from notes_api.store_pg import PgNoteStore
 from redis import Redis
+from sqlalchemy.orm import Session
 
 from tests.conftest import make_user
 
@@ -150,3 +153,24 @@ def test_access_ends_immediately_when_a_share_is_removed(
     assert redis.exists(f"note:{note_id}")
 
     assert client.get(url, headers=ben).status_code == 404
+
+
+# ---------- the off switch ----------
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"), [("off", PgNoteStore), (None, CachedNoteRepo)]
+)
+def test_note_cache_off_skips_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    redis: Redis,
+    setting: str | None,
+    expected: type,
+) -> None:
+    if setting is None:
+        monkeypatch.delenv("NOTE_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("NOTE_CACHE", setting)
+
+    # Session() with no database is fine: building a store runs no queries
+    assert type(get_note_store(Session(), redis)) is expected

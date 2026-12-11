@@ -43,6 +43,22 @@ that had to wait for a new connection.
 
 ## After the cache
 
-Not measured yet.
+Two runs back to back, same load test, changing only the cache (`NOTE_CACHE=off` turns it off).
+One run each. Don't compare these with the tables above: the whole machine was much faster in
+this session, including requests the cache never touches.
+
+| Request | p50 off | p50 on | p95 off | p95 on | p99 off | p99 on |
+|---|---|---|---|---|---|---|
+| `GET /notes/{id}` (cached) | 17 | 16 | 36 | 44 | 55 | 73 |
+| `GET /notes?q=` (not cached) | 21 | 20 | 39 | 53 | 54 | 76 |
+| `GET /notes` (not cached) | 20 | 19 | 39 | 51 | 54 | 76 |
+| `PATCH /notes/{id}` | 29 | 29 | 48 | 57 | 57 | 79 |
+| All requests | 19 | 18 | 40 | 50 | 62 | 80 |
+
+Requests in total: 7672 off, 7636 on.
+
+The typical request (p50) differs by 1 ms. The slow requests were slower with the cache on, but
+so were search and list, which don't use it, so that is probably variation between runs.
+At this load the cache made no measurable difference.
 
 ## Did the cache earn its added complexity?
