@@ -14,8 +14,10 @@ from typing import Annotated, TypeVar
 from fastapi import Depends, Header, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
+from redis import Redis
 from sqlalchemy.orm import Session, sessionmaker
 
+from notes_api.cache import CachedNoteRepo
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
 from notes_api.google import (
@@ -25,6 +27,9 @@ from notes_api.google import (
     make_google_client,
 )
 from notes_api.mailer import LogMailer, Mailer
+from notes_api.rate_limit import RateLimiter, rate_limiter_from_env
+from notes_api.redis_client import make_redis
+from notes_api.redis_throttle import redis_auth_throttle
 from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
 from notes_api.services import AuthService, NoteService
 from notes_api.store import (
@@ -69,8 +74,20 @@ def get_user_store(session: Annotated[Session, Depends(get_session)]) -> UserRep
     return PgUserStore(session)
 
 
-def get_note_store(session: Annotated[Session, Depends(get_session)]) -> NoteRepo:
-    return PgNoteStore(session)
+@cache  # one Redis client (and its connection pool) for the whole process
+def get_redis() -> Redis:
+    return make_redis()
+
+
+def get_note_store(
+    session: Annotated[Session, Depends(get_session)],
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> NoteRepo:
+    store = PgNoteStore(session)
+    # NOTE_CACHE=off skips the cache, so a load test can compare with and without it
+    if os.environ.get("NOTE_CACHE") == "off":
+        return store
+    return CachedNoteRepo(store, redis)
 
 
 def get_note_service(
@@ -96,9 +113,9 @@ def get_clock() -> Clock:
     return now
 
 
-@cache  # ONE throttle for the whole process: its counts must outlive a single request
+@cache  # the counts live in Redis; one object per process is enough
 def get_auth_throttle() -> AuthThrottle:
-    return AuthThrottle(now)
+    return redis_auth_throttle(get_redis(), now)
 
 
 def get_reset_token_store(
@@ -163,11 +180,19 @@ def get_auth_service(
 # ---------- identity ----------
 
 
+@cache
+def get_rate_limiter() -> RateLimiter:
+    return rate_limiter_from_env(get_redis())
+
+
 def current_user(
     auth: Annotated[AuthService, Depends(get_auth_service)],
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> User:
     """The caller, from `Authorization: Bearer <token>`. Every failure is the same 401.
+
+    A known caller then spends one rate-limit token, or gets 429.
 
     One message for all failures: telling an attacker *why* a token failed (expired vs
     bad signature) helps them; the real reason is only useful in server logs.
@@ -180,11 +205,20 @@ def current_user(
             "An 'Authorization: Bearer <token>' header is required.",
         )
     try:
-        return auth.user_for_token(token.strip())
+        user = auth.user_for_token(token.strip())
     except InvalidTokenError:
         raise APIError(
             401, "unauthenticated", "The access token is invalid or expired."
         ) from None
+    wait = limiter.seconds_to_wait(f"user:{user.id}")
+    if wait:
+        raise APIError(
+            429,
+            "rate_limited",
+            "Too many requests. Wait a moment and try again.",
+            headers={"Retry-After": str(wait)},
+        )
+    return user
 
 
 # ---------- the request body ----------

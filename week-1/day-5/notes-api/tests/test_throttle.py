@@ -140,6 +140,7 @@ def test_reset_requests_also_sweep_expired_emails(
         assert t.allow_reset_request(f"random{i}@x.com")
     clock.advance(hours=2)
     assert t.allow_reset_request("new@x.com")
+    assert isinstance(t._resets, SlidingWindowLimiter)
     assert set(t._resets._events) == {"new@x.com"}
 
 

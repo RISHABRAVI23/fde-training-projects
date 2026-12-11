@@ -1,6 +1,7 @@
 """The FastAPI app: middleware, error handlers and routers. Run with:  uvicorn notes_api.main:app --reload
 
-JWT_SECRET must be set (at least 32 characters), or the app refuses to start.
+JWT_SECRET (at least 32 characters), DATABASE_URL and REDIS_URL must be set, or the app
+refuses to start.
 """
 
 import logging
@@ -22,12 +23,14 @@ from notes_api.errors import (
     handle_note_not_found,
     handle_retries_exhausted,
     handle_share_with_owner,
+    handle_throttle_unavailable,
     handle_unexpected_error,
     handle_user_not_found,
     handle_validation_error,
     handle_version_conflict,
 )
 from notes_api.google import load_google_settings
+from notes_api.redis_client import redis_url
 from notes_api.retry import RetriesExhaustedError
 from notes_api.routers import auth, notes
 from notes_api.security import load_jwt_secret
@@ -38,6 +41,7 @@ from notes_api.services import (
     UserNotFoundError,
 )
 from notes_api.store import VersionConflictError
+from notes_api.throttle import ThrottleUnavailableError
 
 
 @asynccontextmanager
@@ -45,6 +49,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fail at STARTUP, loudly, rather than on the first login (or worse, with a default secret).
     load_jwt_secret()
     database_url()
+    redis_url()
     load_google_settings()  # optional, but half a configuration is an error
     yield
 
@@ -79,6 +84,7 @@ app.add_exception_handler(APIError, handle_api_error)
 app.add_exception_handler(NoteNotFoundError, handle_note_not_found)
 app.add_exception_handler(VersionConflictError, handle_version_conflict)
 app.add_exception_handler(RetriesExhaustedError, handle_retries_exhausted)
+app.add_exception_handler(ThrottleUnavailableError, handle_throttle_unavailable)
 app.add_exception_handler(NotAllowedError, handle_not_allowed)
 app.add_exception_handler(UserNotFoundError, handle_user_not_found)
 app.add_exception_handler(CannotShareWithOwnerError, handle_share_with_owner)

@@ -52,11 +52,16 @@ def database_url() -> str:
     return url
 
 
+POOL_SIZE = 20
+
+
 def make_engine(url: str | None = None, *, echo: bool | None = None) -> Engine:
     """Create an engine (it owns a connection pool). SQL_ECHO=1 logs every SQL statement."""
     if echo is None:
         echo = os.environ.get("SQL_ECHO") == "1"
-    return create_engine(url or database_url(), echo=echo)
+    # pool_size: connections kept open for reuse. The default (5) was too small for 20 users:
+    # the extra ones were opened and thrown away, 17% of the time under load (docs/performance.md).
+    return create_engine(url or database_url(), echo=echo, pool_size=POOL_SIZE)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker:  # type: ignore[type-arg]

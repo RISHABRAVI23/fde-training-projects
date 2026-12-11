@@ -23,6 +23,12 @@ pass against Postgres without modification.
    DATABASE_URL=postgresql+psycopg://app:app_dev_password@127.0.0.1:15432/notes_test alembic upgrade head
    ```
 
+5. Redis (used for caching and rate limits) starts with the same `docker compose up -d` and
+   listens on **127.0.0.1:6379**. Set its address in each new terminal:
+   ```
+   export REDIS_URL=redis://127.0.0.1:6379/0
+   ```
+
 ## Run
 The app **refuses to start** without `JWT_SECRET` (the key that signs access tokens, at least 32
 characters) or `DATABASE_URL` (setup step 3). Nothing loads a `.env` file automatically, so set
@@ -59,8 +65,9 @@ Copy the token (after `#token=`) into `POST /auth/password-reset/confirm` with a
 Links point at `APP_BASE_URL` (default `http://127.0.0.1:8000`). Anyone who can read this log can
 reset passwords, so this is for development only.
 
-Failed logins are throttled **in memory** (5 per email / 20 per IP in 15 minutes): restarting the
-server clears the counts, which is handy if you lock yourself out while testing.
+Failed logins are throttled in Redis (5 per email / 20 per IP in 15 minutes). If you lock yourself
+out while testing, `docker compose exec redis redis-cli FLUSHDB` (from the folder above) empties the
+app's Redis database, counts and cache included. If Redis is down, logins get `503`.
 
 ## Sign in with Google (optional)
 Off unless configured: without the two variables below, `/auth/google/start` and `/auth/google/callback`
@@ -92,7 +99,8 @@ Each admin delete is logged to the `notes_api.audit` logger with ids only.
 ```
 python -m pytest -q
 ```
-Needs Postgres running. Tests use the **`notes_test`** database (override with `TEST_DATABASE_URL`)
+Needs Postgres and Redis running. Tests empty Redis database 15 (`TEST_REDIS_URL`).
+ Tests use the **`notes_test`** database (override with `TEST_DATABASE_URL`)
 and empty every table before each test; they never touch `notes`.
 
 ## Secret scanning
@@ -119,6 +127,8 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | File | Role |
 |---|---|
 | `notes_api/db.py` | engine, sessions, ORM tables (`users`, `notes`, `tags`, `note_tags`, `note_shares`, `refresh_tokens`, `password_reset_tokens`, `social_identities`) |
+| `notes_api/redis_client.py` | the Redis connection (`REDIS_URL`) |
+| `notes_api/cache.py` | caches single notes for 60 s; permissions are never cached |
 | `notes_api/store_pg.py` | the Postgres stores: same methods as the in-memory ones, eager loading, ILIKE escaping, upserted tags |
 | `notes_api/store.py` | the `User`/`Note` dataclasses, the `UserRepo`/`NoteRepo` Protocols, the original in-memory stores |
 | `notes_api/deps.py` | one session per request, the stores, `current_user` (401), validated body (after auth) |
@@ -126,7 +136,9 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/permissions.py` | who may read, edit, delete or share a note: pure functions, the table in CONTRACT.md |
 | `notes_api/services.py` | the rules about notes and accounts, including 404-vs-403 (D1); no HTTP, no SQLAlchemy |
 | `notes_api/security.py` | password hashing, access tokens (JWT), random-token helpers (refresh, reset) |
-| `notes_api/throttle.py` | in-memory sliding-window rate limits for failed logins and reset requests |
+| `notes_api/throttle.py` | the rules for failed-login and reset-request limits, plus an in-memory store for them |
+| `notes_api/redis_throttle.py` | the same limits stored in Redis, which the app uses |
+| `notes_api/rate_limit.py`, `token_bucket.lua` | the per-user request limit |
 | `notes_api/google.py` | sign in with Google: the PKCE authorization-code flow and every ID-token check; no FastAPI |
 | `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |

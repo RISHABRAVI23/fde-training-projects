@@ -11,16 +11,24 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from notes_api.retry import RetriesExhaustedError
 from notes_api.services import NoteNotFoundError, UserNotFoundError
 from notes_api.store import VersionConflictError
+from notes_api.throttle import ThrottleUnavailableError
 
 
 class APIError(Exception):
     """Raise this anywhere in the app to send a contract-shaped error response."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
 
 
 def error_response(
@@ -53,7 +61,7 @@ def _problem(error: Mapping[str, Any]) -> str:
 
 async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, APIError)
-    return error_response(exc.status_code, exc.code, exc.message)
+    return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
 
 
 async def handle_note_not_found(request: Request, exc: Exception) -> JSONResponse:
@@ -81,6 +89,16 @@ async def handle_retries_exhausted(request: Request, exc: Exception) -> JSONResp
         "temporarily_unavailable",
         "The server is busy with other changes to this data. Nothing was saved; try again.",
         headers={"Retry-After": "1"},
+    )
+
+
+async def handle_throttle_unavailable(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ThrottleUnavailableError)
+    return error_response(
+        503,
+        "temporarily_unavailable",
+        "This is unavailable for a moment. Try again shortly.",
+        headers={"Retry-After": "5"},
     )
 
 
