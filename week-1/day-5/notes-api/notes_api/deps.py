@@ -29,6 +29,7 @@ from notes_api.google import (
 from notes_api.mailer import LogMailer, Mailer
 from notes_api.rate_limit import RateLimiter, rate_limiter_from_env
 from notes_api.redis_client import make_redis
+from notes_api.redis_throttle import redis_auth_throttle
 from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
 from notes_api.services import AuthService, NoteService
 from notes_api.store import (
@@ -112,9 +113,9 @@ def get_clock() -> Clock:
     return now
 
 
-@cache  # ONE throttle for the whole process: its counts must outlive a single request
+@cache  # the counts live in Redis; one object per process is enough
 def get_auth_throttle() -> AuthThrottle:
-    return AuthThrottle(now)
+    return redis_auth_throttle(get_redis(), now)
 
 
 def get_reset_token_store(

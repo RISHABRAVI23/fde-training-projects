@@ -65,8 +65,9 @@ Copy the token (after `#token=`) into `POST /auth/password-reset/confirm` with a
 Links point at `APP_BASE_URL` (default `http://127.0.0.1:8000`). Anyone who can read this log can
 reset passwords, so this is for development only.
 
-Failed logins are throttled **in memory** (5 per email / 20 per IP in 15 minutes): restarting the
-server clears the counts, which is handy if you lock yourself out while testing.
+Failed logins are throttled in Redis (5 per email / 20 per IP in 15 minutes). If you lock yourself
+out while testing, `docker compose exec redis redis-cli FLUSHDB` (from the folder above) empties the
+app's Redis database, counts and cache included. If Redis is down, logins get `503`.
 
 ## Sign in with Google (optional)
 Off unless configured: without the two variables below, `/auth/google/start` and `/auth/google/callback`
@@ -135,7 +136,9 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/permissions.py` | who may read, edit, delete or share a note: pure functions, the table in CONTRACT.md |
 | `notes_api/services.py` | the rules about notes and accounts, including 404-vs-403 (D1); no HTTP, no SQLAlchemy |
 | `notes_api/security.py` | password hashing, access tokens (JWT), random-token helpers (refresh, reset) |
-| `notes_api/throttle.py` | in-memory sliding-window rate limits for failed logins and reset requests |
+| `notes_api/throttle.py` | the rules for failed-login and reset-request limits, plus an in-memory store for them |
+| `notes_api/redis_throttle.py` | the same limits stored in Redis, which the app uses |
+| `notes_api/rate_limit.py`, `token_bucket.lua` | the per-user request limit |
 | `notes_api/google.py` | sign in with Google: the PKCE authorization-code flow and every ID-token check; no FastAPI |
 | `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |

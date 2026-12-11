@@ -21,10 +21,10 @@ from notes_api.deps import (
 from notes_api.main import app
 from notes_api.rate_limit import RateLimiter
 from notes_api.redis_client import make_redis
+from notes_api.redis_throttle import redis_auth_throttle
 from notes_api.security import TokenCodec
 from notes_api.store import NoteRepo, UserRepo
 from notes_api.store_pg import PgNoteStore, PgUserStore
-from notes_api.throttle import AuthThrottle
 from redis import Redis
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
@@ -122,8 +122,8 @@ def client(
     app.dependency_overrides[get_note_store] = test_note_store
     app.dependency_overrides[get_token_codec] = lambda: TokenCodec(TEST_JWT_SECRET)
     app.dependency_overrides[get_clock] = lambda: clock
-    # a fresh throttle per test, on the movable clock (the real one is shared by the process)
-    throttle = AuthThrottle(clock)
+    # the Redis throttle (its database is emptied per test), on the movable clock
+    throttle = redis_auth_throttle(redis, clock)
     app.dependency_overrides[get_auth_throttle] = lambda: throttle
     app.dependency_overrides[get_mailer] = lambda: mailbox
     # a limit no ordinary test can reach; test_rate_limit.py swaps in a small one

@@ -23,6 +23,7 @@ from notes_api.errors import (
     handle_note_not_found,
     handle_retries_exhausted,
     handle_share_with_owner,
+    handle_throttle_unavailable,
     handle_unexpected_error,
     handle_user_not_found,
     handle_validation_error,
@@ -40,6 +41,7 @@ from notes_api.services import (
     UserNotFoundError,
 )
 from notes_api.store import VersionConflictError
+from notes_api.throttle import ThrottleUnavailableError
 
 
 @asynccontextmanager
@@ -82,6 +84,7 @@ app.add_exception_handler(APIError, handle_api_error)
 app.add_exception_handler(NoteNotFoundError, handle_note_not_found)
 app.add_exception_handler(VersionConflictError, handle_version_conflict)
 app.add_exception_handler(RetriesExhaustedError, handle_retries_exhausted)
+app.add_exception_handler(ThrottleUnavailableError, handle_throttle_unavailable)
 app.add_exception_handler(NotAllowedError, handle_not_allowed)
 app.add_exception_handler(UserNotFoundError, handle_user_not_found)
 app.add_exception_handler(CannotShareWithOwnerError, handle_share_with_owner)

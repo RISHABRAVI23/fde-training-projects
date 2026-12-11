@@ -1,14 +1,16 @@
 """Rate limits for login and password-reset requests (threat model row 4). Standard library only.
 
-Kept IN MEMORY (decision a, phase 4): simple, but each server process counts on its own and
-every count is lost on restart. Several servers would need a shared store (e.g. Redis)
-behind the same methods.
+AuthThrottle holds the rules; where the events are stored is a Limiter. The app uses the Redis
+one (redis_throttle.py), shared by every server. The in-memory one here needs nothing else
+running, so unit tests use it.
 """
 
 import threading
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Protocol
 
 from notes_api.store import Clock
 
@@ -19,10 +21,25 @@ class TooManyAttemptsError(Exception):
         self.retry_after = retry_after
 
 
+class ThrottleUnavailableError(Exception):
+    """The counts can't be read or written, so nothing can safely be allowed."""
+
+
 @dataclass(frozen=True)
 class Limit:
     count: int  # at most this many events...
     window: timedelta  # ...in any window this long (a SLIDING window, not fixed clock slots)
+
+
+class Limiter(Protocol):
+    def retry_after(self, key: str) -> timedelta | None: ...
+    def record(self, key: str) -> None: ...
+    def try_record(self, key: str) -> bool: ...
+    def clear(self, key: str) -> None: ...
+
+
+# (name, limit, clock) -> a limiter. The name keeps the three sets of counts apart.
+LimiterFactory = Callable[[str, Limit, Clock], Limiter]
 
 
 class SlidingWindowLimiter:
@@ -92,6 +109,10 @@ class SlidingWindowLimiter:
             del self._events[key]
 
 
+def in_memory_limiter(name: str, limit: Limit, clock: Clock) -> Limiter:
+    return SlidingWindowLimiter(limit, clock)
+
+
 # Phase 4 decision b.
 FAILED_LOGINS_PER_EMAIL = Limit(5, timedelta(minutes=15))
 FAILED_LOGINS_PER_IP = Limit(20, timedelta(minutes=15))
@@ -111,10 +132,11 @@ class AuthThrottle:
         per_email: Limit = FAILED_LOGINS_PER_EMAIL,
         per_ip: Limit = FAILED_LOGINS_PER_IP,
         resets_per_email: Limit = RESET_REQUESTS_PER_EMAIL,
+        make_limiter: LimiterFactory = in_memory_limiter,
     ) -> None:
-        self._by_email = SlidingWindowLimiter(per_email, clock)
-        self._by_ip = SlidingWindowLimiter(per_ip, clock)
-        self._resets = SlidingWindowLimiter(resets_per_email, clock)
+        self._by_email = make_limiter("login-email", per_email, clock)
+        self._by_ip = make_limiter("login-ip", per_ip, clock)
+        self._resets = make_limiter("reset-email", resets_per_email, clock)
 
     def check(self, email: str, ip: str) -> None:
         """Raise TooManyAttemptsError if either limit is used up. Call BEFORE checking the password.
