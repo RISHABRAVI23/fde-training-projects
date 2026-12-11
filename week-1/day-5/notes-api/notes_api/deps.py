@@ -27,6 +27,7 @@ from notes_api.google import (
     make_google_client,
 )
 from notes_api.mailer import LogMailer, Mailer
+from notes_api.rate_limit import RateLimiter, rate_limiter_from_env
 from notes_api.redis_client import make_redis
 from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
 from notes_api.services import AuthService, NoteService
@@ -178,11 +179,19 @@ def get_auth_service(
 # ---------- identity ----------
 
 
+@cache
+def get_rate_limiter() -> RateLimiter:
+    return rate_limiter_from_env(get_redis())
+
+
 def current_user(
     auth: Annotated[AuthService, Depends(get_auth_service)],
+    limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> User:
     """The caller, from `Authorization: Bearer <token>`. Every failure is the same 401.
+
+    A known caller then spends one rate-limit token, or gets 429.
 
     One message for all failures: telling an attacker *why* a token failed (expired vs
     bad signature) helps them; the real reason is only useful in server logs.
@@ -195,11 +204,20 @@ def current_user(
             "An 'Authorization: Bearer <token>' header is required.",
         )
     try:
-        return auth.user_for_token(token.strip())
+        user = auth.user_for_token(token.strip())
     except InvalidTokenError:
         raise APIError(
             401, "unauthenticated", "The access token is invalid or expired."
         ) from None
+    wait = limiter.seconds_to_wait(f"user:{user.id}")
+    if wait:
+        raise APIError(
+            429,
+            "rate_limited",
+            "Too many requests. Wait a moment and try again.",
+            headers={"Retry-After": str(wait)},
+        )
+    return user
 
 
 # ---------- the request body ----------

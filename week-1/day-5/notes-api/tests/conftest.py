@@ -13,11 +13,13 @@ from notes_api.deps import (
     get_clock,
     get_mailer,
     get_note_store,
+    get_rate_limiter,
     get_session,
     get_token_codec,
     get_user_store,
 )
 from notes_api.main import app
+from notes_api.rate_limit import RateLimiter
 from notes_api.redis_client import make_redis
 from notes_api.security import TokenCodec
 from notes_api.store import NoteRepo, UserRepo
@@ -124,6 +126,9 @@ def client(
     throttle = AuthThrottle(clock)
     app.dependency_overrides[get_auth_throttle] = lambda: throttle
     app.dependency_overrides[get_mailer] = lambda: mailbox
+    # a limit no ordinary test can reach; test_rate_limit.py swaps in a small one
+    limiter = RateLimiter(redis, capacity=10_000)
+    app.dependency_overrides[get_rate_limiter] = lambda: limiter
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()  # undo the swap, even if the test failed

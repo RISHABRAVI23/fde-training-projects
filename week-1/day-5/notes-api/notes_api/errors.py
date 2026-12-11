@@ -16,11 +16,18 @@ from notes_api.store import VersionConflictError
 class APIError(Exception):
     """Raise this anywhere in the app to send a contract-shaped error response."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
 
 
 def error_response(
@@ -53,7 +60,7 @@ def _problem(error: Mapping[str, Any]) -> str:
 
 async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, APIError)
-    return error_response(exc.status_code, exc.code, exc.message)
+    return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
 
 
 async def handle_note_not_found(request: Request, exc: Exception) -> JSONResponse:

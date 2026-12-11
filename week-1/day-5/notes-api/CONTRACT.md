@@ -332,6 +332,7 @@ Every error, including validation errors, has this shape:
 | 422 | `cannot_share_with_owner` | `PUT /notes/{id}/shares/{username}` naming the note's owner |
 | 428 | `precondition_required` | `PATCH /notes/{id}` without an `If-Match` header |
 | 429 | `too_many_attempts` | `POST /auth/login` after too many failed logins (has a `Retry-After` header) |
+| 429 | `rate_limited` | any logged-in route, after more than 60 requests at once (then 1 per second) from one user (has a `Retry-After` header) |
 | 500 | `internal_error` | an unhandled server error (no internal details leaked) |
 | 503 | `temporarily_unavailable` | an edit that kept colliding with other simultaneous changes after 3 attempts (has `Retry-After: 1`; nothing was saved) |
 
