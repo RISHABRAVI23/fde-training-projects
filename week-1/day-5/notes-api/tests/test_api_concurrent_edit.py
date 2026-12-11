@@ -137,7 +137,9 @@ def test_two_edits_with_the_same_version_only_one_wins(client: TestClient) -> No
     def edit(title: str) -> int:
         # both callers claim to have read version 1 (a new note starts at version 1)
         headers = {**me, "If-Match": '"1"'}
-        return client.patch(url, json={"title": title}, headers=headers).status_code
+        return int(
+            client.patch(url, json={"title": title}, headers=headers).status_code
+        )
 
     statuses = run_together(lambda: edit("A"), lambda: edit("B"))
 

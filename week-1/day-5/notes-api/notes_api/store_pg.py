@@ -12,8 +12,19 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, literal_column, or_, select, update
+from sqlalchemy import (
+    ColumnClause,
+    ColumnElement,
+    Select,
+    delete,
+    func,
+    literal_column,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -55,7 +66,7 @@ IDENTITY_PK = "social_identities_pkey"
 
 # The text-search language of every query: the SAME one notes.search_vec was built with.
 # It is a constant from our own code (never user input), so writing it into the SQL is safe.
-SEARCH_REGCONFIG = literal_column(f"'{SEARCH_CONFIG}'::regconfig")
+SEARCH_REGCONFIG: ColumnClause[Any] = literal_column(f"'{SEARCH_CONFIG}'::regconfig")
 # Snippet options: matched words get « » around them. Plain characters, NOT HTML tags, so a
 # note containing "<script>" can never turn into live markup just because it was searched.
 HEADLINE_OPTIONS = "StartSel=«, StopSel=», MinWords=8, MaxWords=25"
@@ -566,6 +577,8 @@ class PgNoteStore:
             tsquery = func.websearch_to_tsquery(SEARCH_REGCONFIG, search)
             conditions.append(NoteRow.search_vec.bool_op("@@")(tsquery))
 
+        # Any number of columns: they differ between the branches (note, or note + snippet)
+        page_stmt: Select[*tuple[Any, ...]]
         if tsquery is None:
             page_stmt = select(NoteRow).where(*conditions)
         else:
