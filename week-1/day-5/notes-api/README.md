@@ -106,6 +106,10 @@ value works for `ps`, `logs`, `stop`). The image runs as user `app` (uid 10001),
 - `docker compose stop worker` sends SIGTERM: the running job finishes, then it exits (30 s grace, then SIGKILL).
 - The worker container has no health check yet: the image's check asks the API port.
 
+## End-to-end test
+With the containers running: `python -m pytest e2e`. It registers, logs in, creates, shares, finds the email in
+Mailpit, exports and downloads, all through the proxy. Other ports: set `E2E_BASE_URL` and `E2E_MAILPIT_URL`.
+
 ## Request ids
 Every response carries `X-Request-ID`. Log lines show it as `[id]`, and a job queued by a request keeps it,
 so the worker's lines for that job show the same id (`-` means "no request", e.g. the scheduler). To follow

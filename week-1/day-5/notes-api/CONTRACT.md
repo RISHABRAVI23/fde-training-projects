@@ -373,6 +373,7 @@ Every error, including validation errors, has this shape:
 - Content-Type for POST, PUT and PATCH must be `application/json`; anything else → `415 unsupported_media_type`.
 - Health: `GET /health/live` (process is up; 200 always) and `GET /health/ready` (Postgres and Redis answer; else
   `503 {"status":"unavailable","failing":["database"|"redis"]}`, names only, never error text). Both are public.
+- If the database is unreachable, requests answer `503 temporarily_unavailable` with `Retry-After: 5`.
 - Request ids: every response has an `X-Request-ID` header. If the request sent one made only of letters,
   digits, `.`, `_` and `-` (1 to 64 characters), it is echoed back; anything else (or none) is replaced by a
   fresh random id. The id appears in log lines and in the payload of any job the request queues.

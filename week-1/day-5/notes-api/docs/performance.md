@@ -78,3 +78,15 @@ A load test run afterwards had p50 54 ms and p95 170 ms (6496 requests, 0 failur
 a fair comparison with the runs above: login, which is mostly password hashing, was also more than
 twice as slow, and every endpoint had a stall of about 3.8 s. The cause of the slowness was not
 investigated.
+
+## Through the containers and the proxy (2026-12-16)
+
+Same load test (20 users, 2 minutes), against `compose.yaml` through Caddy, rate limit raised.
+
+| API processes | Requests | p50 | p95 | p99 | Failures |
+|---|---|---|---|---|---|
+| 1 | 4662 | 200 | 460 | 690 | 0 |
+| 2 (run 1) | 7003 | 53 | 100 | 190 | 0 |
+| 2 (run 2) | 7088 | 52 | 92 | 160 | 0 |
+
+One process was the limit: it sat at about one full core while the database was mostly idle.

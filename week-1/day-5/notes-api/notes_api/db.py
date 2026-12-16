@@ -61,7 +61,13 @@ def make_engine(url: str | None = None, *, echo: bool | None = None) -> Engine:
         echo = os.environ.get("SQL_ECHO") == "1"
     # pool_size: connections kept open for reuse. The default (5) was too small for 20 users:
     # the extra ones were opened and thrown away, 17% of the time under load (docs/performance.md).
-    return create_engine(url or database_url(), echo=echo, pool_size=POOL_SIZE)
+    # connect_timeout: a database that does not answer must fail a request, not hang it
+    return create_engine(
+        url or database_url(),
+        echo=echo,
+        pool_size=POOL_SIZE,
+        connect_args={"connect_timeout": 5},
+    )
 
 
 def make_session_factory(engine: Engine) -> sessionmaker:  # type: ignore[type-arg]

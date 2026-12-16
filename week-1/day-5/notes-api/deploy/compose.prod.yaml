@@ -71,6 +71,9 @@ services:
     environment:
       <<: *app-env
       FORWARDED_ALLOW_IPS: 172.29.0.10      # Caddy's address, nothing else
+      # API processes (uvicorn reads this). One process uses about one CPU core. Each may open 30
+      # database connections and Postgres allows 100, so do not go above 2 without changing that.
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
