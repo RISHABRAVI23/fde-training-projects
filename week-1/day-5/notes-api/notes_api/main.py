@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import OperationalError
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -23,6 +24,7 @@ from notes_api.errors import (
     APIError,
     error_response,
     handle_api_error,
+    handle_database_unavailable,
     handle_export_gone,
     handle_export_not_found,
     handle_export_not_ready,
@@ -98,6 +100,7 @@ app.add_exception_handler(APIError, handle_api_error)
 app.add_exception_handler(NoteNotFoundError, handle_note_not_found)
 app.add_exception_handler(VersionConflictError, handle_version_conflict)
 app.add_exception_handler(RetriesExhaustedError, handle_retries_exhausted)
+app.add_exception_handler(OperationalError, handle_database_unavailable)
 app.add_exception_handler(ThrottleUnavailableError, handle_throttle_unavailable)
 app.add_exception_handler(ExportNotFoundError, handle_export_not_found)
 app.add_exception_handler(ExportNotReadyError, handle_export_not_ready)

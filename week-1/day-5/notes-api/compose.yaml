@@ -12,6 +12,9 @@ x-app-env: &app-env
   MAIL_PORT: "1025"
   MAIL_FROM: notes@localhost
   APP_BASE_URL: http://localhost:${APP_PORT:-8080}
+  # per-user rate limit; raise both only for a load test (20 simulated users are far faster than a person)
+  RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-60}
+  RATE_LIMIT_SECONDS_PER_TOKEN: ${RATE_LIMIT_SECONDS_PER_TOKEN:-1.0}
 
 services:
   db:
@@ -60,6 +63,9 @@ services:
       # uvicorn believes X-Forwarded-For only from this address (Caddy's). Nobody else can reach
       # the api (it publishes no port), but the address check is the real protection.
       FORWARDED_ALLOW_IPS: 172.28.0.10
+      # API processes (uvicorn reads this). One process uses about one CPU core. Each may open 30
+      # database connections and Postgres allows 100, so do not go above 2 without changing that.
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
     volumes:
       - exports:/exports
     depends_on:

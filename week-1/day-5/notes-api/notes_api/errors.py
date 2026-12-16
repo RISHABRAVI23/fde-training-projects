@@ -1,5 +1,6 @@
 """One error shape for every failure: {"error": {"code", "message", "details"}} (CONTRACT.md section 3)."""
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -19,6 +20,8 @@ from notes_api.services import (
 )
 from notes_api.store import VersionConflictError
 from notes_api.throttle import ThrottleUnavailableError
+
+log = logging.getLogger("notes_api.errors")
 
 
 class APIError(Exception):
@@ -128,6 +131,20 @@ async def handle_retries_exhausted(request: Request, exc: Exception) -> JSONResp
         "temporarily_unavailable",
         "The server is busy with other changes to this data. Nothing was saved; try again.",
         headers={"Retry-After": "1"},
+    )
+
+
+async def handle_database_unavailable(request: Request, exc: Exception) -> JSONResponse:
+    """The database is down, unreachable or refusing work: 503 (try later), not 500 (a bug).
+
+    A handled exception is not re-raised, so it is logged here or it would vanish.
+    """
+    log.error("database unavailable", exc_info=exc)
+    return error_response(
+        503,
+        "temporarily_unavailable",
+        "This is unavailable for a moment. Try again shortly.",
+        headers={"Retry-After": "5"},
     )
 
 

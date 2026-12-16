@@ -13,8 +13,9 @@
 		format json
 	}
 	reverse_proxy api:8000 {
-		# send traffic only to an API that says it is ready
-		health_uri /health/ready
+		# Stop sending traffic only when the API process is gone. NOT /health/ready: that fails when Redis
+		# is down, and Caddy would then cut off reads that work fine without Redis.
+		health_uri /health/live
 		health_interval 5s
 	}
 }

@@ -5,6 +5,7 @@ Run from the notes-api folder:  python loadtest/seed.py
 Safe to run twice: a user who already has enough notes gets no more.
 """
 
+import os
 import random
 
 import httpx
@@ -17,7 +18,8 @@ from common import (
     username_for,
 )
 
-BASE_URL = "http://127.0.0.1:9000"  # 8000 is reserved by Windows here
+# 8000 is reserved by Windows here; for the containers, set LOAD_BASE_URL to the proxy
+BASE_URL = os.environ.get("LOAD_BASE_URL", "http://127.0.0.1:9000")
 
 
 def seed_user(client: httpx.Client, number: int) -> int:
