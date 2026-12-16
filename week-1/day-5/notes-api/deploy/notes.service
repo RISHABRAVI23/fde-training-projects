@@ -1,0 +1,20 @@
+# Starts the live version after a reboot. Install: /etc/systemd/system/notes.service
+[Unit]
+Description=Notes API (docker compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+# nothing to start until deploy.sh has succeeded once
+ConditionPathExists=/var/lib/notes/image.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/notes
+ExecStart=/usr/bin/docker compose --env-file /etc/notes/notes.env --env-file /var/lib/notes/image.env -f compose.prod.yaml up -d --wait api worker caddy
+ExecStop=/usr/bin/docker compose --env-file /etc/notes/notes.env --env-file /var/lib/notes/image.env -f compose.prod.yaml stop
+TimeoutStartSec=180
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

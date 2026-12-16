@@ -1,0 +1,11 @@
+# Once a day. Running it twice is harmless: the job keys contain the date.
+[Unit]
+Description=Daily Notes API housekeeping
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+# a server that was off at 03:00 catches up when it boots
+Persistent=true
+
+[Install]
+WantedBy=timers.target

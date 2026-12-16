@@ -1,10 +1,7 @@
 # Local reverse proxy. Caddy is the only thing reachable from outside the compose network.
-{
-	# no automatic HTTPS locally: there is no domain yet (see README, "Containers")
-	auto_https off
-}
-
-:80 {
+# SITE_ADDRESS unset (local): plain HTTP on :80. Set to a domain name (production): Caddy gets a
+# certificate and serves HTTPS by itself.
+{$SITE_ADDRESS::80} {
 	# Caddy puts the real client address in X-Forwarded-For for the API (it replaces any value the
 	# client sent, because this Caddy is the first proxy). The API trusts it only from Caddy's address.
 	# Request ids: Caddy makes one when the client sent none, so the proxy log and the API log agree.

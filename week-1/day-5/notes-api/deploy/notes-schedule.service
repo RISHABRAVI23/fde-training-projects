@@ -1,0 +1,11 @@
+# Queues today's cleanup jobs; the worker runs them. Started by notes-schedule.timer.
+[Unit]
+Description=Queue the Notes API housekeeping jobs
+Requires=docker.service
+After=docker.service notes.service
+ConditionPathExists=/var/lib/notes/image.env
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/notes
+ExecStart=/usr/bin/docker compose --env-file /etc/notes/notes.env --env-file /var/lib/notes/image.env -f compose.prod.yaml run --rm schedule
