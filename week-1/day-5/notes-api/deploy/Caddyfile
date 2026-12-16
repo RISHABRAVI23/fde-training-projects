@@ -1,0 +1,23 @@
+# Local reverse proxy. Caddy is the only thing reachable from outside the compose network.
+{
+	# no automatic HTTPS locally: there is no domain yet (see README, "Containers")
+	auto_https off
+}
+
+:80 {
+	# Caddy puts the real client address in X-Forwarded-For for the API (it replaces any value the
+	# client sent, because this Caddy is the first proxy). The API trusts it only from Caddy's address.
+	# Request ids: Caddy makes one when the client sent none, so the proxy log and the API log agree.
+	@noid not header X-Request-ID *
+	request_header @noid X-Request-ID {uuid}
+
+	log {
+		output stdout
+		format json
+	}
+	reverse_proxy api:8000 {
+		# send traffic only to an API that says it is ready
+		health_uri /health/ready
+		health_interval 5s
+	}
+}

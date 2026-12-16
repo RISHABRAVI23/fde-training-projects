@@ -177,3 +177,13 @@ class ShareOut(BaseModel):
 
 class ShareList(BaseModel):
     items: list[ShareOut]
+
+
+class ExportOut(BaseModel):
+    """An export request. `download_url` appears only when status is "done"."""
+
+    id: uuid.UUID
+    status: Literal["queued", "running", "done", "failed"]
+    created_at: Timestamp
+    finished_at: Timestamp | None
+    download_url: str | None

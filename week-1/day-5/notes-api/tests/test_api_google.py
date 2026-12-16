@@ -21,7 +21,7 @@ from tests.google_fake import (
     fake_client,
     id_token,
 )
-from tests.helpers import TEST_PASSWORD, RecordingMailer
+from tests.helpers import TEST_PASSWORD, Deliver, RecordingMailer
 
 APP = "https://app.example/"  # where a finished sign-in lands
 JSON = {"Content-Type": "application/json"}
@@ -297,12 +297,16 @@ def test_email_of_a_password_account_is_refused_not_linked(
 
 
 def test_a_google_only_account_has_no_password_way_in(
-    client: TestClient, google: FakeTokenEndpoint, mailbox: RecordingMailer
+    client: TestClient,
+    google: FakeTokenEndpoint,
+    mailbox: RecordingMailer,
+    deliver: Deliver,
 ) -> None:
     sign_in(client, google, email="rishab@gmail.com")
     client.post(
         "/auth/password-reset/request", json={"email": "rishab@gmail.com"}, headers=JSON
     )
+    deliver()  # run any job that was queued; there must be none that sends mail
     assert mailbox.sent == []  # no reset link: there's no password to reset
     register = client.post(
         "/auth/register",

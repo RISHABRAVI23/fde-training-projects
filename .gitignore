@@ -7,3 +7,6 @@ week-1/day-1/shell-one-liners/access.log
 *.egg-info/
 week-1/day-3/benchmark/data/
 docker_psql_command.txt
+
+# built exports (week-1/day-5/notes-api): user data, never commit
+exports/

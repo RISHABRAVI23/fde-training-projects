@@ -115,6 +115,18 @@ class PasswordResetToken:
     used_at: datetime | None
 
 
+@dataclass(frozen=True)
+class Export:
+    """A request to export a user's notes. `status` is worked out, not stored: queued, running,
+    done or failed (see db.ExportRow)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    created_at: datetime
+    finished_at: datetime | None
+    status: str
+
+
 # ---------- the store "shapes" the routes depend on ----------
 # Both the in-memory stores below and the Postgres stores (store_pg.py) match these,
 # so routes can use either. A type checker (mypy) checks the match: nothing inherits from them.
@@ -494,3 +506,21 @@ class NoteStore:
         with self._lock:
             shares = dict(self._shares.get(note_id, {}))
         return [Share(name, role) for name, role in sorted(shares.items())]
+
+
+class ExportRepo(Protocol):
+    """Export requests. start() does NOT commit: the caller queues the export's job in the same
+    session, then commits once, so the export and its job are saved together (the outbox)."""
+
+    def start(self, user_id: uuid.UUID) -> tuple[Export, bool]:
+        """The user's export that is still queued or running, or a new one. The bool says
+        whether it is new. Two requests at the same moment cannot both create one."""
+        ...
+
+    def get(self, export_id: uuid.UUID) -> Export | None: ...
+
+    def mark_finished(self, export_id: uuid.UUID, *, at: datetime) -> None:
+        """Commits at once: it is the worker's own step."""
+        ...
+
+    def commit(self) -> None: ...

@@ -1,0 +1,109 @@
+# The whole app on one machine: Caddy (proxy) -> api -> Postgres + Redis, plus the worker and Mailpit.
+#   JWT_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))") docker compose up -d --build
+# Only Caddy (8080) and the Mailpit page (8025) are reachable, and only from this PC.
+name: notes
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://app:app_dev_password@db:5432/notes   # local practice only
+  REDIS_URL: redis://redis:6379/0
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (32+ characters) in your shell}
+  EXPORT_DIR: /exports
+  MAIL_HOST: mailpit
+  MAIL_PORT: "1025"
+  MAIL_FROM: notes@localhost
+  APP_BASE_URL: http://localhost:${APP_PORT:-8080}
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_dev_password
+      POSTGRES_DB: notes
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d notes"]
+      interval: 5s
+      retries: 10
+    networks: [internal]
+
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+    networks: [internal]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"   # the inbox page: http://localhost:8025
+    networks: [internal]
+
+  migrate:   # runs once and exits; api and worker wait for it to succeed
+    build: .
+    image: notes-api:local
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+    networks: [internal]
+
+  api:
+    build: .
+    image: notes-api:local
+    environment:
+      <<: *app-env
+      # uvicorn believes X-Forwarded-For only from this address (Caddy's). Nobody else can reach
+      # the api (it publishes no port), but the address check is the real protection.
+      FORWARDED_ALLOW_IPS: 172.28.0.10
+    volumes:
+      - exports:/exports
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    stop_grace_period: 30s
+    restart: unless-stopped
+    networks: [internal]
+
+  worker:
+    build: .
+    image: notes-api:local
+    command: ["python", "-m", "notes_api.worker"]
+    healthcheck:
+      disable: true   # the image's check asks the API's port; the worker has no port (a known gap)
+    environment: *app-env
+    volumes:
+      - exports:/exports
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    # a finishing job gets this long after SIGTERM before Docker sends SIGKILL
+    stop_grace_period: 30s
+    restart: unless-stopped
+    networks: [internal]
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:80"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on: [api]
+    restart: unless-stopped
+    networks:
+      internal:
+        ipv4_address: 172.28.0.10
+
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  pgdata:
+  exports:

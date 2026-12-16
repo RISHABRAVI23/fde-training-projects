@@ -4,7 +4,6 @@ import re
 from collections.abc import Callable, Iterator
 
 import pytest
-from notes_api.mailer import LogMailer
 from notes_api.security import TokenCodec, now
 from notes_api.services import (
     USERNAME_ATTEMPTS,
@@ -21,7 +20,7 @@ from notes_api.store_pg import (
 from notes_api.throttle import AuthThrottle
 from sqlalchemy.orm import Session
 
-from tests.helpers import TEST_JWT_SECRET
+from tests.helpers import TEST_JWT_SECRET, InMemoryJobQueue
 
 SUB = "100000000000000000001"
 MakeAuth = Callable[..., AuthService]
@@ -39,7 +38,7 @@ def make_auth(session: Session) -> MakeAuth:
             PgRefreshTokenStore(session),
             PgPasswordResetStore(session),
             AuthThrottle(now),
-            LogMailer("http://testserver"),
+            InMemoryJobQueue(),
             new_username=new_username,
         )
 

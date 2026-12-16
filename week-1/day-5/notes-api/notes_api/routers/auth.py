@@ -84,7 +84,9 @@ def _clear_refresh_cookie(response: Response) -> None:
 def _client_ip(request: Request) -> str:
     """The address of the TCP connection. X-Forwarded-For is ignored on purpose: any client can
     send it, so trusting it would let an attacker pick a fresh "IP" for every guess.
-    Behind a real proxy, configure uvicorn's --forwarded-allow-ips instead."""
+    Behind a proxy, uvicorn itself rewrites request.client from X-Forwarded-For, but ONLY when the
+    connection comes from an address in FORWARDED_ALLOW_IPS (compose.yaml sets it to Caddy's address).
+    So this function stays simple and the trust decision lives in one place: that setting."""
     return request.client.host if request.client else "unknown"
 
 

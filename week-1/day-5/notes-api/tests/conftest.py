@@ -1,6 +1,7 @@
 """Shared fixtures: every test gets an EMPTY notes_test database (tables truncated first), so no state leaks between tests."""
 
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Annotated
 
 import pytest
@@ -11,20 +12,21 @@ from notes_api.db import make_engine, make_session_factory
 from notes_api.deps import (
     get_auth_throttle,
     get_clock,
-    get_mailer,
     get_note_store,
     get_rate_limiter,
     get_session,
     get_token_codec,
     get_user_store,
 )
+from notes_api.job_handlers import email_handlers, export_handlers
 from notes_api.main import app
 from notes_api.rate_limit import RateLimiter
 from notes_api.redis_client import make_redis
 from notes_api.redis_throttle import redis_auth_throttle
 from notes_api.security import TokenCodec
 from notes_api.store import NoteRepo, UserRepo
-from notes_api.store_pg import PgNoteStore, PgUserStore
+from notes_api.store_pg import PgJobQueue, PgNoteStore, PgUserStore
+from notes_api.worker import process_one
 from redis import Redis
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
@@ -34,6 +36,7 @@ from tests.helpers import (
     TEST_JWT_SECRET,
     TEST_PASSWORD,
     TEST_REDIS_URL,
+    Deliver,
     MovableClock,
     RecordingMailer,
     ticking_clock,
@@ -53,7 +56,7 @@ def empty_database(eng: Engine) -> None:
         conn.execute(
             text(
                 "TRUNCATE social_identities, password_reset_tokens, refresh_tokens, note_shares,"
-                " note_tags, notes, tags, users, audit_log"  # audit_log: every partition too
+                " note_tags, notes, tags, users, audit_log, jobs, exports"  # audit_log: every partition too
                 " RESTART IDENTITY CASCADE"
             )
         )
@@ -89,12 +92,50 @@ def mailbox() -> RecordingMailer:
 
 
 @pytest.fixture
+def export_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fresh folder for finished exports, named by EXPORT_DIR like in a real deployment."""
+    folder = tmp_path / "exports"
+    monkeypatch.setenv("EXPORT_DIR", str(folder))
+    return folder
+
+
+@pytest.fixture
+def deliver(
+    engine: Engine,
+    mailbox: RecordingMailer,
+    clock: MovableClock,
+    export_folder: Path,
+) -> Deliver:
+    """Play the worker: run every job that is due and return how many ran.
+
+    The API only QUEUES emails and exports. Until a test calls deliver(), nothing has been sent
+    or built, which is exactly the property the queue exists for. Uses its own session, like a
+    separate process.
+    """
+
+    def run() -> int:
+        ran = 0
+        with make_session_factory(engine)() as worker_session:
+            queue = PgJobQueue(worker_session)
+            handlers = {
+                **email_handlers(worker_session, mailbox, clock),
+                **export_handlers(worker_session, export_folder, clock),
+            }
+            while process_one(queue, handlers):
+                ran += 1
+        return ran
+
+    return run
+
+
+@pytest.fixture
 def client(
     engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     clock: MovableClock,
     mailbox: RecordingMailer,
     redis: Redis,
+    export_folder: Path,
 ) -> Iterator[TestClient]:
     """The real app, talking to an EMPTY notes_test database through the Postgres stores."""
     # The app checks JWT_SECRET at startup; monkeypatch undoes this after the test.
@@ -125,7 +166,6 @@ def client(
     # the Redis throttle (its database is emptied per test), on the movable clock
     throttle = redis_auth_throttle(redis, clock)
     app.dependency_overrides[get_auth_throttle] = lambda: throttle
-    app.dependency_overrides[get_mailer] = lambda: mailbox
     # a limit no ordinary test can reach; test_rate_limit.py swaps in a small one
     limiter = RateLimiter(redis, capacity=10_000)
     app.dependency_overrides[get_rate_limiter] = lambda: limiter

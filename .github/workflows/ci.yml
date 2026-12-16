@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]   # a merge to main is a push to main: that is when the image is published
 
 jobs:
   check:
@@ -91,3 +93,40 @@ jobs:
 
       - name: Scan the full git history
         run: ./gitleaks git --redact --no-banner --verbose .
+
+  image:
+    # Builds the Docker image on every pull request (so a broken Dockerfile is caught before the
+    # merge) and publishes it to GHCR only for a push to main, and only if the jobs above passed.
+    needs: [check, secrets]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # lets the built-in GITHUB_TOKEN push to GHCR; no extra secret
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          # GHCR image names must be lower case; the repository owner's name is not
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/notes-api"
+          echo "IMAGE=${image}:${GITHUB_SHA}" >> "$GITHUB_ENV"
+          docker build \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "${image}:${GITHUB_SHA}" \
+            week-1/day-5/notes-api
+
+      - name: Smoke test the image
+        run: |
+          test "$(docker run --rm "$IMAGE" id -u)" = "10001"
+          docker run --rm "$IMAGE" python -c "import notes_api.main, notes_api.worker"
+
+      # Tagged with the commit SHA only (no "latest"): a deploy names exactly what it runs.
+      - name: Push to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"

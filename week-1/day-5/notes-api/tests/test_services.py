@@ -18,7 +18,7 @@ from notes_api.services import (
 )
 from notes_api.store import Note, NoteStore, Share, UserStore
 
-from tests.helpers import ticking_clock
+from tests.helpers import InMemoryJobQueue, ticking_clock
 
 
 class World:
@@ -26,7 +26,10 @@ class World:
 
     def __init__(self, notes: NoteStore | None = None) -> None:
         users = UserStore(clock=ticking_clock())
-        self.service = NoteService(notes or NoteStore(clock=ticking_clock()), users)
+        self.jobs = InMemoryJobQueue()
+        self.service = NoteService(
+            notes or NoteStore(clock=ticking_clock()), users, self.jobs
+        )
         self.rishab = users.create("rishab")
         self.priya = users.create("priya")
         self.sam = users.create("sam")
