@@ -10,7 +10,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from notes_api.main import app
-from notes_api.routers import auth, notes
+from notes_api.routers import auth, exports, health, notes
 
 from tests.conftest import make_user
 from tests.helpers import if_match
@@ -27,6 +27,8 @@ PUBLIC: dict[Route, str] = {
     ("POST", "/auth/password-reset/confirm"): "uses the emailed reset token instead",
     ("GET", "/auth/google/start"): "signing in: only redirects to Google",
     ("GET", "/auth/google/callback"): "uses Google's code + the state cookie instead",
+    ("GET", "/health/live"): "asked by Docker and the proxy, which have no login",
+    ("GET", "/health/ready"): "asked by Docker and the proxy, which have no login",
 }
 PROTECTED: set[Route] = {
     ("POST", "/auth/logout-all"),
@@ -38,6 +40,9 @@ PROTECTED: set[Route] = {
     ("GET", "/notes/{note_id}/shares"),
     ("PUT", "/notes/{note_id}/shares/{username}"),
     ("DELETE", "/notes/{note_id}/shares/{username}"),
+    ("POST", "/exports"),
+    ("GET", "/exports/{export_id}"),
+    ("GET", "/exports/{export_id}/download"),
 }
 
 # A valid body for each route that takes one, so the request reaches the auth check
@@ -55,7 +60,11 @@ def app_routes() -> set[Route]:
 
 
 def fill(path: str, note_id: str) -> str:
-    return path.replace("{note_id}", note_id).replace("{username}", "sam")
+    return (
+        path.replace("{note_id}", note_id)
+        .replace("{export_id}", note_id)  # any uuid will do: no export has this id
+        .replace("{username}", "sam")
+    )
 
 
 def call(
@@ -87,7 +96,7 @@ def test_no_route_hides_from_the_openapi_document() -> None:
     include_in_schema=False would slip past it, so none may be."""
     hidden = [
         route.path
-        for router in (auth.router, notes.router)
+        for router in (auth.router, notes.router, exports.router, health.router)
         for route in router.routes
         if isinstance(route, APIRoute) and not route.include_in_schema
     ]

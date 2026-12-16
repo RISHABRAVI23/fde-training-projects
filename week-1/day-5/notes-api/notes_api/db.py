@@ -24,7 +24,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -329,3 +329,56 @@ def include_in_migrations(
         and name is not None
         and name.startswith("audit_log_")
     )
+
+
+class JobRow(Base):
+    """One background job (see jobs.py). Workers claim rows with FOR UPDATE SKIP LOCKED.
+
+    idempotency_key is UNIQUE: enqueueing the same key twice keeps the first job only.
+    A job is "due" when it is queued and run_after has passed, or when it is still running
+    but its lease (locked_at + lease length) has run out, meaning its worker died.
+    """
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'done', 'dead')", name="status_values"
+        ),
+        # serves the claim query: "the due jobs, earliest first"
+        Index(None, "status", "run_after"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    idempotency_key: Mapped[str] = mapped_column(unique=True)
+    status: Mapped[str] = mapped_column(default="queued")
+    attempts: Mapped[int] = mapped_column(default=0)
+    max_attempts: Mapped[int]
+    run_after: Mapped[datetime]
+    locked_at: Mapped[
+        datetime | None
+    ]  # when the current attempt started (the lease start)
+    last_error: Mapped[str | None]
+    created_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+
+
+class ExportRow(Base):
+    """One request to export all of a user's notes as a zip of Markdown files.
+
+    There is deliberately NO status column. "Done" is finished_at being set; every other state
+    (queued, running, failed) is read from the export's job (jobs.idempotency_key =
+    'export:<id>'), which already tracks it. Two copies of the same fact would sooner or later
+    disagree.
+    """
+
+    __tablename__ = "exports"
+    __table_args__ = (Index(None, "user_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    created_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]  # set when the zip file is complete

@@ -57,6 +57,7 @@ Example note:
 | `POST /auth/refresh`, `POST /auth/logout` | no (they use the refresh-token **cookie** instead) |
 | `POST /auth/logout-all` | yes |
 | every `/notes...` route | yes; what you may do depends on the table above |
+| every `/exports...` route | yes; you only ever see your own exports |
 
 **Order of checks** for requests that need a token (the first failing check decides the response):
 413 / 415 → `401 unauthenticated` → `422 validation_error` → `404 note_not_found` (including "you can't
@@ -301,6 +302,29 @@ So only a note's owner can learn from a share route whether a username exists.
     It is **never linked automatically** (decision `docs/decisions/0002-no-automatic-account-linking.md`).
     The person logs in with their password instead.
 
+### 2.18 Export all my notes
+`POST /exports` (no body)
+- Starts building a zip of the caller's **own** notes (not notes shared with them), one Markdown file
+  per note. The zip is built later, by a background worker, so this answers at once.
+- Success: `202 Accepted` with a `Location: /exports/{id}` header and
+  `{"id", "status": "queued", "created_at", "finished_at": null, "download_url": null}`.
+- If an export of yours is already `queued` or `running`, that one is returned (same `id`) instead of
+  starting a second. A `failed` or `done` one does not count: asking again starts a new export.
+
+### 2.19 Check an export
+`GET /exports/{id}`
+- `status` is one of `queued`, `running`, `done`, `failed`. When `done`, `finished_at` is set and
+  `download_url` is `/exports/{id}/download`. Poll this until it is `done` or `failed`.
+- Someone else's export, or an id that does not exist: `404 export_not_found` (the same answer).
+
+### 2.20 Download an export
+`GET /exports/{id}/download`
+- `200` with the zip (`Content-Type: application/zip`, file name `notes-export.zip`).
+- Not finished yet: `409 export_not_ready` (has `Retry-After: 5`). The worker gave up: `409 export_failed`
+  (request a new one). Finished but the file is gone: `410 export_gone` (request a new one).
+- Each file is named `<title-as-lowercase-words>-<8 characters of the note id>.md` and contains the
+  title, tags, created and updated times, and the body. A user with more than 10 000 notes gets `failed`.
+
 ## 3. Errors
 
 Every error, including validation errors, has this shape:
@@ -321,11 +345,15 @@ Every error, including validation errors, has this shape:
 | 403 | `forbidden` | the caller can read the note but may not do this (e.g. a viewer editing) |
 | 404 | `note_not_found` | no note with that id, **or** the caller can't read it (same response) |
 | 404 | `user_not_found` | sharing with a username that doesn't exist |
+| 404 | `export_not_found` | no export with that id, **or** it belongs to someone else (same response) |
 | 404 | `not_found` | the path doesn't exist, or a `/auth/google/...` route when Google sign-in isn't configured |
 | 405 | `method_not_allowed` | e.g. `PUT /notes/{id}` |
 | 409 | `account_exists` | `GET /auth/google/callback` where the Google account's email already belongs to an account here |
+| 409 | `export_not_ready` | `GET /exports/{id}/download` while the export is still `queued` or `running` (has `Retry-After: 5`) |
+| 409 | `export_failed` | `GET /exports/{id}/download` for an export the worker gave up on |
 | 409 | `username_taken` | `POST /auth/register` with a username that already exists |
 | 412 | `precondition_failed` | `PATCH /notes/{id}` where the note changed since the version in `If-Match` (has the current `ETag` header) |
+| 410 | `export_gone` | `GET /exports/{id}/download` for a finished export whose file no longer exists |
 | 413 | `payload_too_large` | request body over the size limit |
 | 415 | `unsupported_media_type` | POST, PUT or PATCH with a Content-Type other than `application/json` |
 | 422 | `validation_error` | bad JSON, missing or invalid fields, unknown fields, bad query values |
@@ -343,6 +371,11 @@ Every error, including validation errors, has this shape:
   (Why not 300: the *largest valid* note is title 75 + body 300 + 10 tags × 30 characters, plus JSON syntax,
   and non-English characters take up to 4 bytes each in UTF-8. A 300-byte limit would reject valid notes.)
 - Content-Type for POST, PUT and PATCH must be `application/json`; anything else → `415 unsupported_media_type`.
+- Health: `GET /health/live` (process is up; 200 always) and `GET /health/ready` (Postgres and Redis answer; else
+  `503 {"status":"unavailable","failing":["database"|"redis"]}`, names only, never error text). Both are public.
+- Request ids: every response has an `X-Request-ID` header. If the request sent one made only of letters,
+  digits, `.`, `_` and `-` (1 to 64 characters), it is echoed back; anything else (or none) is replaced by a
+  fresh random id. The id appears in log lines and in the payload of any job the request queues.
 - Storage: PostgreSQL (since Week 2 Day 1).
 - Known limitation: offset pagination can skip or repeat notes if notes are added or deleted while a client is paging. Accepted because notes don't change often.
 

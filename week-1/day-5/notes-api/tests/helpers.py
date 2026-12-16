@@ -1,7 +1,10 @@
 import os
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from notes_api.jobs import DEFAULT_MAX_ATTEMPTS, Job
 from notes_api.mailer import LogMailer
 
 # Tests NEVER touch the real `notes` database: they use `notes_test` (emptied before each test).
@@ -50,15 +53,59 @@ def frozen_clock() -> Callable[[], datetime]:
 
 
 class RecordingMailer(LogMailer):
-    """The real dev mailer (it still writes the log line), plus a list tests can read."""
+    """The real dev mailer (it still writes the log line), plus lists tests can read."""
 
     def __init__(self) -> None:
         super().__init__("http://testserver")
-        self.sent: list[tuple[str, str]] = []  # (email, token)
+        self.sent: list[tuple[str, str]] = []  # password resets: (email, token)
+        self.shared: list[tuple[str, str, str, str]] = []  # (email, owner, title, role)
 
     def send_password_reset(self, email: str, token: str) -> None:
         super().send_password_reset(email, token)
         self.sent.append((email, token))
+
+    def send_share_notice(
+        self, email: str, *, owner: str, title: str, role: str
+    ) -> None:
+        super().send_share_notice(email, owner=owner, title=title, role=role)
+        self.shared.append((email, owner, title, role))
+
+
+# Runs every job that is due, the way the worker would, and says how many it ran.
+# (The `deliver` fixture in conftest.py.) Emails leave the app only through it.
+Deliver = Callable[[], int]
+
+
+class InMemoryJobQueue:
+    """For unit tests with no database: remembers what was queued, and nothing else."""
+
+    def __init__(self) -> None:
+        self.queued: list[tuple[str, dict[str, Any], str]] = []  # (kind, payload, key)
+
+    def enqueue(
+        self,
+        *,
+        kind: str,
+        payload: dict[str, Any],
+        idempotency_key: str,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        run_after: datetime | None = None,
+    ) -> bool:
+        if any(key == idempotency_key for _, _, key in self.queued):
+            return False
+        self.queued.append((kind, payload, idempotency_key))
+        return True
+
+    def claim(self, *, lease: timedelta = timedelta(minutes=5)) -> Job | None:
+        raise NotImplementedError("unit tests only check what was queued")
+
+    def complete(self, job_id: uuid.UUID) -> None:
+        raise NotImplementedError
+
+    def fail(
+        self, job_id: uuid.UUID, error: str, *, retry_in: timedelta | None
+    ) -> None:
+        raise NotImplementedError
 
 
 def if_match(headers: dict[str, str], version: int = 1) -> dict[str, str]:

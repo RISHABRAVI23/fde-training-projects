@@ -8,12 +8,16 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 from notes_api import permissions, security
-from notes_api.mailer import Mailer
+from notes_api.exports import export_job_key, export_path
+from notes_api.jobs import BUILD_EXPORT, SEND_RESET_EMAIL, SEND_SHARE_EMAIL, JobQueue
 from notes_api.store import (
     Clock,
     EmailTakenError,
+    Export,
+    ExportRepo,
     IdentityTakenError,
     Note,
     NoteRepo,
@@ -80,7 +84,7 @@ class AuthService:
         refresh_tokens: RefreshTokenRepo,
         reset_tokens: PasswordResetRepo,
         throttle: AuthThrottle,
-        mailer: Mailer,
+        jobs: JobQueue,
         clock: Clock = security.now,
         new_username: Callable[[], str] = random_username,
     ) -> None:
@@ -89,7 +93,7 @@ class AuthService:
         self._refresh_tokens = refresh_tokens
         self._reset_tokens = reset_tokens
         self._throttle = throttle
-        self._mailer = mailer
+        self._jobs = jobs
         self._clock = clock
         self._new_username = new_username
 
@@ -236,14 +240,23 @@ class AuthService:
             return
         token = security.new_random_token()
         now = self._clock()
-        self._reset_tokens.add(
+        reset = self._reset_tokens.add(
             user_id=credentials.user.id,
             token_hash=security.hash_random_token(token),
             created_at=now,
             expires_at=now + security.RESET_TOKEN_LIFETIME,
         )
-        self._reset_tokens.commit()  # saved BEFORE it's sent: a sent link must work
-        self._mailer.send_password_reset(email, token)
+        # The email is a JOB, queued in the same transaction as the token: one commit saves both
+        # or neither. (Sending right here would be two steps that can disagree: a failed send
+        # after the commit loses the email for good, and nothing would ever retry it.) The raw
+        # token has to be in the job, because only its hash is stored anywhere else; the worker
+        # wipes it once the email is sent.
+        self._jobs.enqueue(
+            kind=SEND_RESET_EMAIL,
+            payload={"reset_token_id": str(reset.id), "token": token},
+            idempotency_key=f"reset-email:{reset.id}",
+        )
+        self._reset_tokens.commit()
 
     def reset_password(self, token: str, new_password: str) -> None:
         """Set a new password with a reset token. In ONE transaction (all or nothing):
@@ -314,9 +327,10 @@ Check = Callable[[User, str, ShareRole | None], bool]
 class NoteService:
     """Every method that touches an existing note goes through _authorize (deny by default)."""
 
-    def __init__(self, notes: NoteRepo, users: UserRepo) -> None:
+    def __init__(self, notes: NoteRepo, users: UserRepo, jobs: JobQueue) -> None:
         self._notes = notes
         self._users = users
+        self._jobs = jobs
 
     def create(self, user: User, *, title: str, body: str, tags: Iterable[str]) -> Note:
         return self._notes.create(
@@ -395,6 +409,15 @@ class NoteService:
         target = self._existing_user(username)
         if target.username == note.author:
             raise CannotShareWithOwnerError
+        # Queue the email BEFORE the share is saved. put_share commits the request's database
+        # session, and the job was written into that same session, so the share and its email
+        # are saved together or (if put_share fails) neither is. That is the transactional outbox.
+        # The key means sharing again with the SAME role queues nothing new: no repeat email.
+        self._jobs.enqueue(
+            kind=SEND_SHARE_EMAIL,
+            payload={"note_id": str(note_id), "recipient_id": str(target.id)},
+            idempotency_key=f"share-email:{note_id}:{target.id}:{role}",
+        )
         try:
             self._notes.put_share(note_id, target.username, role)
         except KeyError:
@@ -429,3 +452,68 @@ class NoteService:
         if target is None:
             raise UserNotFoundError(username)
         return target
+
+
+# ---------- exports ----------
+
+
+class ExportNotFoundError(Exception):
+    """No such export, or it belongs to someone else (the same answer: it does not leak that
+    other people's export ids exist)."""
+
+    def __init__(self, export_id: uuid.UUID) -> None:
+        super().__init__(export_id)
+        self.export_id = export_id
+
+
+class ExportNotReadyError(Exception):
+    def __init__(self, status: str) -> None:
+        super().__init__(status)
+        self.status = status  # queued, running or failed
+
+
+class ExportGoneError(Exception):
+    """The export is finished, but its file is no longer there (the folder was cleared)."""
+
+
+class ExportService:
+    def __init__(
+        self,
+        exports: ExportRepo,
+        jobs: JobQueue,
+        directory: Path,
+    ) -> None:
+        self._exports = exports
+        self._jobs = jobs
+        self._directory = directory
+
+    def request(self, user: User) -> Export:
+        """Start an export of the user's notes, or return the one already in progress.
+
+        The export row and its job are written in one transaction (the outbox): either both
+        exist or neither does. Nothing is built here; the worker does that.
+        """
+        export, created = self._exports.start(user.id)
+        if created:
+            self._jobs.enqueue(
+                kind=BUILD_EXPORT,
+                payload={"export_id": str(export.id)},
+                idempotency_key=export_job_key(export.id),
+            )
+        self._exports.commit()
+        return export
+
+    def get(self, export_id: uuid.UUID, user: User) -> Export:
+        export = self._exports.get(export_id)
+        if export is None or export.user_id != user.id:
+            raise ExportNotFoundError(export_id)
+        return export
+
+    def download_path(self, export_id: uuid.UUID, user: User) -> Path:
+        export = self.get(export_id, user)
+        if export.status != "done":
+            raise ExportNotReadyError(export.status)
+        path = export_path(self._directory, export.id)
+        if not path.is_file():
+            raise ExportGoneError
+        return path

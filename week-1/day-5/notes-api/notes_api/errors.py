@@ -8,8 +8,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from notes_api import request_id
 from notes_api.retry import RetriesExhaustedError
-from notes_api.services import NoteNotFoundError, UserNotFoundError
+from notes_api.services import (
+    ExportGoneError,
+    ExportNotFoundError,
+    ExportNotReadyError,
+    NoteNotFoundError,
+    UserNotFoundError,
+)
 from notes_api.store import VersionConflictError
 from notes_api.throttle import ThrottleUnavailableError
 
@@ -67,6 +74,38 @@ async def handle_api_error(request: Request, exc: Exception) -> JSONResponse:
 async def handle_note_not_found(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, NoteNotFoundError)
     return error_response(404, "note_not_found", f"Note {exc.note_id} does not exist.")
+
+
+async def handle_export_not_found(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ExportNotFoundError)
+    return error_response(
+        404, "export_not_found", f"Export {exc.export_id} does not exist."
+    )
+
+
+async def handle_export_not_ready(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ExportNotReadyError)
+    if exc.status == "failed":
+        return error_response(
+            409,
+            "export_failed",
+            "This export could not be built. Request a new one with POST /exports.",
+        )
+    return error_response(
+        409,
+        "export_not_ready",
+        f"This export is still {exc.status}. Check GET /exports/<id> and try again shortly.",
+        headers={"Retry-After": "5"},
+    )
+
+
+async def handle_export_gone(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ExportGoneError)
+    return error_response(
+        410,
+        "export_gone",
+        "This export's file is no longer available. Request a new one.",
+    )
 
 
 async def handle_version_conflict(request: Request, exc: Exception) -> JSONResponse:
@@ -153,4 +192,10 @@ async def handle_http_error(request: Request, exc: Exception) -> JSONResponse:
 async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     """Any bug -> 500 with no internal details. Starlette still re-raises the exception
     after this response is sent, so the full traceback reaches the server log: nothing is hidden."""
-    return error_response(500, "internal_error", "Internal server error.")
+    # This response is built outside the request-id middleware, so it adds the header itself.
+    return error_response(
+        500,
+        "internal_error",
+        "Internal server error.",
+        headers={request_id.HEADER: request_id.current()},
+    )

@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -386,12 +387,13 @@ def test_put_is_405(client: TestClient) -> None:
 
 
 def test_unexpected_error_500_without_internal_details(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     # this test builds its own client, so it sets what the app checks at startup itself
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setenv("EXPORT_DIR", str(tmp_path / "exports"))
 
     def broken_store() -> None:
         raise RuntimeError("secret internal detail")
@@ -404,12 +406,17 @@ def test_unexpected_error_500_without_internal_details(
     try:
         # raise_server_exceptions=False: get the 500 RESPONSE instead of the test crashing with the exception
         with TestClient(app, raise_server_exceptions=False) as client:
-            response = client.get("/notes")
+            response = client.get("/notes", headers={"X-Request-ID": "boom-1"})
     finally:
         app.dependency_overrides.clear()
     assert response.status_code == 500
+    assert (
+        response.headers["X-Request-ID"] == "boom-1"
+    )  # so a support ticket can quote it
     assert code_of(response) == "internal_error"
     assert "secret" not in response.text
+    # the access line says 500 even though no response passed through the id middleware
+    assert any("GET /notes 500 " in r.getMessage() for r in caplog.records)
 
 
 # ---------- the contract's examples (section 5), reproduced exactly ----------

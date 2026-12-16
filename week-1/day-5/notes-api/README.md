@@ -31,7 +31,11 @@ pass against Postgres without modification.
 
 ## Run
 The app **refuses to start** without `JWT_SECRET` (the key that signs access tokens, at least 32
-characters) or `DATABASE_URL` (setup step 3). Nothing loads a `.env` file automatically, so set
+characters), `DATABASE_URL` (setup step 3) or `EXPORT_DIR` (the folder where finished exports are
+kept; it is created if missing, and the API and the worker must use the SAME one):
+```
+export EXPORT_DIR="$PWD/exports"        # Git Bash; exports/ is ignored by git
+``` Nothing loads a `.env` file automatically, so set
 them in the terminal first:
 ```
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # prints a new random secret
@@ -55,9 +59,62 @@ curl -s "http://127.0.0.1:8000/notes?tag=home" -H "Authorization: Bearer $TOKEN"
 ```
 Every `/notes` route needs the token: notes are private to their owner and the users they're shared with.
 
+## The worker (emails and exports)
+Slow work does not happen inside a request. The API writes a **job** to the `jobs` table and answers;
+a separate process does the work. Start it in its own terminal, with the same `DATABASE_URL` and
+`EXPORT_DIR` as the API:
+```
+python -m notes_api.worker          # Ctrl+C stops it after the jobs it is running finish
+```
+Optional settings: `WORKER_CONCURRENCY` (default 4), `WORKER_POLL_SECONDS` (default 1), and for real
+email `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM` (without `MAIL_HOST` the "email" is written to the log).
+Without a running worker nothing is lost: jobs wait in the table until one starts.
+- **Share emails and reset emails** are jobs. The job is saved in the same transaction as the share
+  or the reset token, so an email is never sent for something that was rolled back.
+- **Exports:** `POST /exports` (see CONTRACT.md 2.18 to 2.20). Run `alembic upgrade head` first.
+Look at the queue: `docker compose exec db psql -U app -d notes -c "SELECT kind, status, attempts, last_error FROM jobs ORDER BY created_at DESC LIMIT 10;"`
+
+### Housekeeping jobs (scheduled)
+Three jobs keep the database tidy. `python -m notes_api.schedule` only QUEUES them; the worker runs them.
+Run it from cron or a systemd timer, as often as you like (hourly is fine): each job's key includes the
+date, so it is queued once per day, or once per month for the audit job.
+| Job | When | What it does |
+|---|---|---|
+| `cleanup_tokens` | daily | deletes refresh and password-reset tokens that expired more than 7 days ago |
+| `cleanup_jobs` | daily | deletes `done` jobs older than 30 days; wipes the raw reset token from `dead` jobs older than a day (dead jobs are kept: a failed export is shown as failed because of them) |
+| `maintain_audit_log` | monthly | creates the next 3 monthly audit partitions, then applies the retention rule |
+
+**Audit retention deletes history permanently, so it is a dry run by default**: it only logs
+`would drop (dry run)=[...]`. To really drop months older than the retention period, set
+`AUDIT_RETENTION_EXECUTE=1` on the worker (exactly `1`). `AUDIT_RETENTION_MONTHS` (default 12, minimum 3)
+sets how long to keep; a month is dropped once it ended more than that many months ago. It refuses to
+delete anything while `audit_log_default` holds rows (a sign a month had no partition). Archive first if
+you may need the history: nothing here does that.
+
+## Containers (the whole app, with a proxy)
+```
+cd week-1/day-5/notes-api
+JWT_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))") docker compose up -d --build
+```
+Then: the API through the proxy at http://localhost:8080, and the Mailpit inbox at http://localhost:8025.
+Only those two ports exist, both on 127.0.0.1. If Windows refuses one ("access permissions": it reserves port
+ranges, listed by `netsh int ipv4 show excludedportrange protocol=tcp`), set `APP_PORT` / `MAILPIT_PORT`. Every `docker compose` command needs `JWT_SECRET` set (any
+value works for `ps`, `logs`, `stop`). The image runs as user `app` (uid 10001), not root.
+- `migrate` runs `alembic upgrade head` once, then `api` and `worker` start.
+- Caddy sends the client's address in `X-Forwarded-For`; uvicorn trusts it only from Caddy (`FORWARDED_ALLOW_IPS`).
+- No HTTPS yet: there is no domain. Caddy needs a real domain name to get a certificate.
+- `docker compose stop worker` sends SIGTERM: the running job finishes, then it exits (30 s grace, then SIGKILL).
+- The worker container has no health check yet: the image's check asks the API port.
+
+## Request ids
+Every response carries `X-Request-ID`. Log lines show it as `[id]`, and a job queued by a request keeps it,
+so the worker's lines for that job show the same id (`-` means "no request", e.g. the scheduler). To follow
+one request: `grep <id>` on the API log and the worker log. The app writes one access line per request (`notes_api.access`: method, path, status, time) carrying the id;
+uvicorn's own access line, without the id, is still printed too. Health checks get no app line.
+
 ## Resetting a password (development)
-There is no email service yet, so `POST /auth/password-reset/request` writes the "email" to the
-server's terminal instead, as a `notes_api.mail` log line:
+Without `MAIL_HOST`, the **worker** (not the API) writes the "email" to its terminal instead, as a
+`notes_api.mail` log line:
 ```
 ... INFO notes_api.mail to=rishab@example.com subject='Reset your password' link=http://127.0.0.1:8000/reset-password#token=<token>
 ```

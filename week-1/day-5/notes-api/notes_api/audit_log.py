@@ -16,12 +16,20 @@ out first.
 """
 
 import argparse
+import logging
+import re
 from datetime import UTC, date, datetime
 from itertools import pairwise
 
 from sqlalchemy import Connection, text
 
+log = logging.getLogger("notes_api.audit_log")
+
 DEFAULT_MONTHS_AHEAD = 3
+DEFAULT_RETENTION_MONTHS = 12
+# A guard against a typo (0, or 1 meaning "one year"): refuse to keep less than a quarter.
+MIN_RETENTION_MONTHS = 3
+_MONTH_PARTITION = re.compile(r"audit_log_(\d{4})_(\d{2})")
 
 
 def partition_name(year: int, month: int) -> str:
@@ -72,6 +80,96 @@ def ensure_audit_partitions(
         )
         created.append(name)
     return created
+
+
+class AuditRetentionError(Exception):
+    """Retention refused to run, because deleting now could hide a problem."""
+
+
+def shift_months(first_of_month: date, months: int) -> date:
+    """The first day of the month `months` away from this one (negative = earlier)."""
+    index = first_of_month.year * 12 + (first_of_month.month - 1) + months
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def partitions_past_retention(
+    names: list[str], *, today: date, keep_months: int
+) -> list[str]:
+    """Which month partitions are old enough to drop, oldest first.
+
+    A month is dropped once it ENDED more than `keep_months` months before this month began. With
+    keep_months=12 in December 2026, November 2025 goes and December 2025 stays: so the current
+    month plus the 12 before it are kept. Names that are not exactly audit_log_YYYY_MM (the
+    default partition, anything unexpected) are never returned.
+    """
+    cutoff = shift_months(date(today.year, today.month, 1), -keep_months)
+    expired: list[tuple[date, str]] = []
+    for name in names:
+        match = _MONTH_PARTITION.fullmatch(name)
+        if match is None:
+            continue
+        start = date(int(match.group(1)), int(match.group(2)), 1)
+        if (
+            shift_months(start, 1) <= cutoff
+        ):  # the month's end is on or before the cutoff
+            expired.append((start, name))
+    return [name for _, name in sorted(expired)]
+
+
+def drop_old_audit_partitions(
+    conn: Connection,
+    *,
+    keep_months: int = DEFAULT_RETENTION_MONTHS,
+    today: date | None = None,
+    execute: bool = False,
+) -> list[str]:
+    """Drop the monthly partitions past the retention period. Returns their names.
+
+    Dropping a whole month is nearly instant and leaves no dead rows behind, unlike DELETE.
+    It is also PERMANENT: archive first if the history matters (not done here).
+
+    execute=False (the default) only reports what it would drop. Refuses (AuditRetentionError)
+    while audit_log_default holds rows: that means a month had no partition, and the fix is to
+    create it, not to delete more. The caller owns the transaction.
+    """
+    if keep_months < MIN_RETENTION_MONTHS:
+        raise ValueError(
+            f"keep_months must be at least {MIN_RETENTION_MONTHS}, got {keep_months}"
+        )
+    today = today or datetime.now(UTC).date()
+    existing = [
+        row.relname
+        for row in conn.execute(
+            text(
+                "SELECT c.relname FROM pg_inherits i"
+                " JOIN pg_class c ON c.oid = i.inhrelid"
+                " JOIN pg_class p ON p.oid = i.inhparent"
+                " WHERE p.relname = 'audit_log'"
+            )
+        )
+    ]
+    expired = partitions_past_retention(existing, today=today, keep_months=keep_months)
+    if not expired:
+        return []
+    if conn.execute(
+        text("SELECT EXISTS (SELECT 1 FROM audit_log_default)")
+    ).scalar_one():
+        raise AuditRetentionError(
+            "audit_log_default holds rows: a month had no partition. Create the missing "
+            "partitions and move those rows before deleting any history."
+        )
+    if not execute:
+        log.info("audit retention (dry run): would drop %s", ", ".join(expired))
+        return expired
+    # give up quickly instead of queueing behind a long transaction and blocking writes behind us
+    conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+    for (
+        name
+    ) in expired:  # names matched the strict pattern above: only digits, safe in SQL
+        conn.execute(text(f"ALTER TABLE audit_log DETACH PARTITION {name}"))
+        conn.execute(text(f"DROP TABLE {name}"))
+        log.warning("audit retention: dropped partition %s", name)
+    return expired
 
 
 def main() -> None:

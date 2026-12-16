@@ -15,25 +15,28 @@ from fastapi import Depends, Header, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
 from redis import Redis
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.cache import CachedNoteRepo
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
+from notes_api.exports import export_dir
 from notes_api.google import (
     GoogleClient,
     GoogleSettings,
     load_google_settings,
     make_google_client,
 )
-from notes_api.mailer import LogMailer, Mailer
+from notes_api.jobs import JobQueue
 from notes_api.rate_limit import RateLimiter, rate_limiter_from_env
 from notes_api.redis_client import make_redis
 from notes_api.redis_throttle import redis_auth_throttle
 from notes_api.security import InvalidTokenError, TokenCodec, load_jwt_secret, now
-from notes_api.services import AuthService, NoteService
+from notes_api.services import AuthService, ExportService, NoteService
 from notes_api.store import (
     Clock,
+    ExportRepo,
     NoteRepo,
     PasswordResetRepo,
     RefreshTokenRepo,
@@ -41,6 +44,8 @@ from notes_api.store import (
     UserRepo,
 )
 from notes_api.store_pg import (
+    PgExportStore,
+    PgJobQueue,
     PgNoteStore,
     PgPasswordResetStore,
     PgRefreshTokenStore,
@@ -79,6 +84,26 @@ def get_redis() -> Redis:
     return make_redis()
 
 
+def get_readiness_problems(
+    session: Annotated[Session, Depends(get_session)],
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> list[str]:
+    """Names of the dependencies that do not answer right now (empty list = ready).
+
+    Only names, never the exception text: this is shown to anyone who can reach /health/ready.
+    """
+    problems: list[str] = []
+    try:
+        session.execute(text("SELECT 1"))
+    except Exception:  # noqa: BLE001 - any failure at all means "not ready"
+        problems.append("database")
+    try:
+        redis.ping()
+    except Exception:  # noqa: BLE001 - any failure at all means "not ready"
+        problems.append("redis")
+    return problems
+
+
 def get_note_store(
     session: Annotated[Session, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
@@ -90,11 +115,30 @@ def get_note_store(
     return CachedNoteRepo(store, redis)
 
 
+def get_job_queue(session: Annotated[Session, Depends(get_session)]) -> JobQueue:
+    """The job queue, on the SAME session as the stores: a job written here is committed or
+    rolled back together with the change that caused it (the transactional outbox)."""
+    return PgJobQueue(session)
+
+
 def get_note_service(
     notes: Annotated[NoteRepo, Depends(get_note_store)],
     users: Annotated[UserRepo, Depends(get_user_store)],
+    jobs: Annotated[JobQueue, Depends(get_job_queue)],
 ) -> NoteService:
-    return NoteService(notes, users)
+    return NoteService(notes, users, jobs)
+
+
+def get_export_store(session: Annotated[Session, Depends(get_session)]) -> ExportRepo:
+    return PgExportStore(session)
+
+
+def get_export_service(
+    exports: Annotated[ExportRepo, Depends(get_export_store)],
+    jobs: Annotated[JobQueue, Depends(get_job_queue)],
+) -> ExportService:
+    # export_dir() is read per request (not cached) so tests can point it at a temporary folder
+    return ExportService(exports, jobs, export_dir())
 
 
 @cache  # read the secret once; main.py's startup check has already made sure it exists
@@ -128,11 +172,6 @@ def get_reset_token_store(
 def get_app_base_url() -> str:
     """Where the app's pages live: reset links point here, and Google sign-in ends here."""
     return os.environ.get("APP_BASE_URL", "http://127.0.0.1:8000")
-
-
-@cache
-def get_mailer() -> Mailer:
-    return LogMailer(get_app_base_url())
 
 
 # ---------- sign in with Google (optional) ----------
@@ -169,11 +208,11 @@ def get_auth_service(
     refresh_tokens: Annotated[RefreshTokenRepo, Depends(get_refresh_token_store)],
     reset_tokens: Annotated[PasswordResetRepo, Depends(get_reset_token_store)],
     throttle: Annotated[AuthThrottle, Depends(get_auth_throttle)],
-    mailer: Annotated[Mailer, Depends(get_mailer)],
+    jobs: Annotated[JobQueue, Depends(get_job_queue)],
     clock: Annotated[Clock, Depends(get_clock)],
 ) -> AuthService:
     return AuthService(
-        users, tokens, refresh_tokens, reset_tokens, throttle, mailer, clock
+        users, tokens, refresh_tokens, reset_tokens, throttle, jobs, clock
     )
 
 

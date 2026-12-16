@@ -11,13 +11,14 @@ import builtins
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
     ColumnClause,
     ColumnElement,
     Select,
+    and_,
     delete,
     func,
     literal_column,
@@ -29,9 +30,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from notes_api import request_id
 from notes_api.db import (
     SEARCH_CONFIG,
     AuditLogRow,
+    ExportRow,
+    JobRow,
     NoteRow,
     NoteShareRow,
     NoteTagRow,
@@ -41,11 +45,22 @@ from notes_api.db import (
     TagRow,
     UserRow,
 )
+from notes_api.exports import export_job_key
+from notes_api.jobs import (
+    DEAD,
+    DEFAULT_LEASE,
+    DEFAULT_MAX_ATTEMPTS,
+    DONE,
+    QUEUED,
+    RUNNING,
+    Job,
+)
 from notes_api.retry import run_with_retries
 from notes_api.store import (
     Clock,
     Credentials,
     EmailTakenError,
+    Export,
     IdentityTakenError,
     IdFactory,
     Note,
@@ -760,3 +775,206 @@ def _note(row: NoteRow) -> Note:
         updated_at=row.updated_at,
         version=row.version,
     )
+
+
+MAX_ERROR_CHARS = (
+    1000  # an error message can be huge; the column is for a human to skim
+)
+
+
+class PgJobQueue:
+    """The job queue, kept in the `jobs` table. Same promises as the JobQueue protocol:
+    enqueue does NOT commit (the caller's commit saves the job with its cause); claim, complete
+    and fail commit at once."""
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        clock: Clock = utc_now,
+        new_id: IdFactory = uuid.uuid7,
+    ) -> None:
+        self._session = session
+        self._clock = clock
+        self._new_id = new_id
+
+    def enqueue(
+        self,
+        *,
+        kind: str,
+        payload: dict[str, Any],
+        idempotency_key: str,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        run_after: datetime | None = None,
+    ) -> bool:
+        now = self._clock()
+        # The request that caused this job leaves its id in the payload, so the worker's log lines
+        # can carry it. (Not for scheduled jobs: no request, no id.)
+        if request_id.current() != request_id.NO_REQUEST:
+            payload = {"request_id": request_id.current(), **payload}
+        # DO NOTHING on a repeated key: the second request for the same work adds no second job.
+        # The statement runs inside the caller's open transaction; nothing is committed here.
+        inserted = self._session.execute(
+            insert(JobRow)
+            .values(
+                id=self._new_id(),
+                kind=kind,
+                payload=payload,
+                idempotency_key=idempotency_key,
+                status=QUEUED,
+                attempts=0,
+                max_attempts=max_attempts,
+                run_after=run_after or now,
+                created_at=now,
+            )
+            .on_conflict_do_nothing(index_elements=["idempotency_key"])
+            .returning(JobRow.id)
+        ).scalar_one_or_none()
+        return inserted is not None
+
+    def claim(self, *, lease: timedelta = DEFAULT_LEASE) -> Job | None:
+        now = self._clock()
+        due = or_(
+            and_(JobRow.status == QUEUED, JobRow.run_after <= now),
+            # still 'running' after its lease ran out: the worker that took it is presumed dead
+            and_(JobRow.status == RUNNING, JobRow.locked_at <= now - lease),
+        )
+        # SKIP LOCKED: if another worker is claiming a row right now, pass over it and take the
+        # next due one instead of waiting. Select-and-update is ONE statement, so no two workers
+        # can end up with the same job.
+        first_due = (
+            select(JobRow.id)
+            .where(due)
+            .order_by(JobRow.run_after, JobRow.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+            .scalar_subquery()
+        )
+        # RETURNING plain columns, not the whole JobRow: an entity could come back as a copy this
+        # session loaded earlier, with the OLD attempts count (the identity map reuses it).
+        claimed = self._session.execute(
+            update(JobRow)
+            .where(JobRow.id == first_due)
+            .values(status=RUNNING, locked_at=now, attempts=JobRow.attempts + 1)
+            .returning(
+                JobRow.id,
+                JobRow.kind,
+                JobRow.payload,
+                JobRow.idempotency_key,
+                JobRow.attempts,
+                JobRow.max_attempts,
+            )
+            .execution_options(synchronize_session=False)
+        ).one_or_none()
+        self._session.commit()
+        if claimed is None:
+            return None
+        return Job(
+            id=claimed.id,
+            kind=claimed.kind,
+            payload=claimed.payload,
+            idempotency_key=claimed.idempotency_key,
+            attempts=claimed.attempts,
+            max_attempts=claimed.max_attempts,
+        )
+
+    def complete(self, job_id: uuid.UUID) -> None:
+        self._session.execute(
+            update(JobRow)
+            .where(JobRow.id == job_id)
+            .values(status=DONE, locked_at=None, finished_at=self._clock())
+        )
+        self._session.commit()
+
+    def fail(
+        self, job_id: uuid.UUID, error: str, *, retry_in: timedelta | None
+    ) -> None:
+        # A handler that failed in the middle of a database call may have left this session in a
+        # broken, half-written state. Throw that away first, or recording the failure would fail too.
+        self._session.rollback()
+        now = self._clock()
+        if retry_in is None:  # give up for good
+            values: dict[str, Any] = {"status": DEAD, "finished_at": now}
+        else:  # try again later
+            values = {"status": QUEUED, "run_after": now + retry_in}
+        self._session.execute(
+            update(JobRow)
+            .where(JobRow.id == job_id)
+            .values(locked_at=None, last_error=error[:MAX_ERROR_CHARS], **values)
+        )
+        self._session.commit()
+
+
+class PgExportStore:
+    """Export requests. start() does not commit (see ExportRepo); mark_finished and commit do."""
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        clock: Clock = utc_now,
+        new_id: IdFactory = uuid.uuid7,
+    ) -> None:
+        self._session = session
+        self._clock = clock
+        self._new_id = new_id
+
+    def _export(self, row: ExportRow) -> Export:
+        """The export with its status worked out from finished_at and the export's job."""
+        job_status = self._session.scalar(
+            select(JobRow.status).where(
+                JobRow.idempotency_key == export_job_key(row.id)
+            )
+        )
+        if row.finished_at is not None:
+            status = "done"
+        elif job_status == DEAD:
+            status = "failed"
+        elif job_status in (None, QUEUED):
+            status = "queued"
+        else:  # running, or done a moment before finished_at was saved
+            status = "running"
+        return Export(
+            id=row.id,
+            user_id=row.user_id,
+            created_at=row.created_at,
+            finished_at=row.finished_at,
+            status=status,
+        )
+
+    def start(self, user_id: uuid.UUID) -> tuple[Export, bool]:
+        # Lock the user's row until the caller commits. Without it, two clicks at the same
+        # moment would both see "no active export" and each create one. The second request
+        # waits here, then sees the first one's export.
+        self._session.execute(
+            select(UserRow.id).where(UserRow.id == user_id).with_for_update()
+        )
+        unfinished = self._session.scalars(
+            select(ExportRow)
+            .where(ExportRow.user_id == user_id, ExportRow.finished_at.is_(None))
+            .order_by(ExportRow.created_at.desc())
+        ).all()
+        for row in unfinished:
+            export = self._export(row)
+            if export.status in ("queued", "running"):
+                return (
+                    export,
+                    False,
+                )  # (a failed one does not count: ask again to retry)
+        row = ExportRow(id=self._new_id(), user_id=user_id, created_at=self._clock())
+        self._session.add(row)
+        self._session.flush()
+        return self._export(row), True
+
+    def get(self, export_id: uuid.UUID) -> Export | None:
+        row = self._session.get(ExportRow, export_id)
+        return self._export(row) if row is not None else None
+
+    def mark_finished(self, export_id: uuid.UUID, *, at: datetime) -> None:
+        self._session.execute(
+            update(ExportRow).where(ExportRow.id == export_id).values(finished_at=at)
+        )
+        self._session.commit()
+
+    def commit(self) -> None:
+        self._session.commit()
