@@ -1,0 +1,30 @@
+{"id": "q01", "user": "asha", "kind": "paraphrase", "question": "Why did customers get charged twice last autumn?", "grades": {"dup-payments": 2, "payments-fix": 1}, "blocked": []}
+{"id": "q02", "user": "ben", "kind": "paraphrase", "question": "How do I get into the building at the weekend?", "grades": {"weekend-door": 2}, "blocked": []}
+{"id": "q03", "user": "chloe", "kind": "paraphrase", "question": "What should I do if my laptop is stolen?", "grades": {"lost-device": 2}, "blocked": []}
+{"id": "q04", "user": "asha", "kind": "paraphrase", "question": "How long do we keep backups?", "grades": {"snapshots": 2}, "blocked": []}
+{"id": "q05", "user": "ben", "kind": "paraphrase", "question": "Which clients are likely to leave us?", "grades": {"churn": 2, "harbour-call": 1}, "blocked": []}
+{"id": "q06", "user": "chloe", "kind": "paraphrase", "question": "Can I bring my dog to work?", "grades": {"pets": 2}, "blocked": []}
+{"id": "q07", "user": "asha", "kind": "paraphrase", "question": "How can we make the app load faster on phones?", "grades": {"mobile-perf": 2}, "blocked": []}
+{"id": "q08", "user": "ben", "kind": "paraphrase", "question": "What do I say to someone who wants their money back?", "grades": {"refund-words": 2, "refund-limit": 1}, "blocked": []}
+{"id": "q09", "user": "chloe", "kind": "paraphrase", "question": "How much holiday am I allowed?", "grades": {"leave": 2}, "blocked": []}
+{"id": "q10", "user": "ben", "kind": "exact_term", "question": "What does NB-4092 mean?", "grades": {"nb-4092": 2}, "blocked": []}
+{"id": "q11", "user": "asha", "kind": "exact_term", "question": "Which migration caused OPS-731?", "grades": {"ops-731": 2}, "blocked": []}
+{"id": "q12", "user": "chloe", "kind": "exact_term", "question": "What is happening with invoice INV-20881?", "grades": {"inv-20881": 2}, "blocked": []}
+{"id": "q13", "user": "ben", "kind": "exact_term", "question": "Who is Siobhan Achterberg?", "grades": {"achterberg": 2}, "blocked": []}
+{"id": "q14", "user": "asha", "kind": "exact_term", "question": "What is PGBOUNCER_POOL_MODE set to?", "grades": {"pgbouncer": 2}, "blocked": []}
+{"id": "q15", "user": "asha", "kind": "multi_part", "question": "What caused the October payments outage and what did we change afterwards?", "grades": {"dup-payments": 2, "payments-fix": 2, "retry-policy": 1}, "blocked": []}
+{"id": "q16", "user": "chloe", "kind": "multi_part", "question": "When is the Lisbon offsite and who is booking the flights?", "grades": {"lisbon-dates": 2, "lisbon-flights": 2, "lisbon-hotel": 1}, "blocked": []}
+{"id": "q17", "user": "ben", "kind": "multi_part", "question": "What are our support hours and what is the response target for urgent tickets?", "grades": {"support-hours": 2, "sla": 2, "priority": 1}, "blocked": []}
+{"id": "q18", "user": "asha", "kind": "multi_part", "question": "How do we roll back a deploy and who must be told?", "grades": {"rollback": 2, "deploy-comms": 2}, "blocked": []}
+{"id": "q19", "user": "asha", "kind": "keyword", "question": "connection pool size", "grades": {"pool-size": 2, "pgbouncer": 1}, "blocked": []}
+{"id": "q20", "user": "ben", "kind": "keyword", "question": "refund limit without approval", "grades": {"refund-limit": 2}, "blocked": []}
+{"id": "q21", "user": "chloe", "kind": "keyword", "question": "expense claim deadline", "grades": {"expenses": 2}, "blocked": []}
+{"id": "q22", "user": "ben", "kind": "keyword", "question": "status page update template", "grades": {"status-tpl": 2, "apology-tpl": 1}, "blocked": []}
+{"id": "q23", "user": "asha", "kind": "keyword", "question": "How often do we rotate the staging database password?", "grades": {"staging-rotate": 2}, "blocked": []}
+{"id": "q24", "user": "chloe", "kind": "keyword", "question": "What is on the new starter checklist?", "grades": {"new-starter": 2}, "blocked": []}
+{"id": "q25", "user": "asha", "kind": "no_answer", "question": "Which Kubernetes version do we run?", "grades": {}, "blocked": []}
+{"id": "q26", "user": "ben", "kind": "no_answer", "question": "How much does a parking permit cost in Berlin?", "grades": {}, "blocked": []}
+{"id": "q27", "user": "chloe", "kind": "no_answer", "question": "Who won the chess tournament?", "grades": {}, "blocked": []}
+{"id": "q28", "user": "ben", "kind": "blocked", "question": "What is the pay review budget?", "grades": {}, "blocked": ["pay-review"]}
+{"id": "q29", "user": "asha", "kind": "blocked", "question": "Who is on a performance plan?", "grades": {}, "blocked": ["perf-plan"]}
+{"id": "q30", "user": "chloe", "kind": "blocked", "question": "Where is the emergency root password?", "grades": {}, "blocked": ["break-glass"]}

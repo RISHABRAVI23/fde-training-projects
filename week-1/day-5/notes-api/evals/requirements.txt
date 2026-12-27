@@ -1,0 +1,4 @@
+# Only the eval harness needs these. They stay out of ../requirements.txt so the app's
+# Docker image does not carry them. Install both files into the same environment.
+numpy==2.5.5
+scikit-learn==1.10.0
