@@ -105,6 +105,9 @@ def test_router_does_not_import_storage(path: Path) -> None:
         "mailer.py",
         "jobs.py",
         "exports.py",
+        "assistant.py",
+        "model_client.py",
+        "stream_contract.py",
         "google.py",  # httpx is allowed: it's an HTTP *client*, not the web framework
     ],
 )

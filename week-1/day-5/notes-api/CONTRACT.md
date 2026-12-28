@@ -58,6 +58,7 @@ Example note:
 | `POST /auth/logout-all` | yes |
 | every `/notes...` route | yes; what you may do depends on the table above |
 | every `/exports...` route | yes; you only ever see your own exports |
+| `POST /assistant/chat` | yes |
 
 **Order of checks** for requests that need a token (the first failing check decides the response):
 413 / 415 → `401 unauthenticated` → `422 validation_error` → `404 note_not_found` (including "you can't
@@ -325,6 +326,18 @@ So only a note's owner can learn from a share route whether a username exists.
 - Each file is named `<title-as-lowercase-words>-<8 characters of the note id>.md` and contains the
   title, tags, created and updated times, and the body. A user with more than 10 000 notes gets `failed`.
 
+### 2.21 Ask the assistant
+`POST /assistant/chat` with `{"message": "..."}` (1 to 2000 characters, not blank)
+- `200` with `Content-Type: text/event-stream`: the answer as Server-Sent Events while it is written.
+  Each event's `data` is one JSON object, defined in `notes_api/stream_contract.py`. The order is
+  `message_start`, then any number of `text_delta` and `tool_call`, then exactly one `message_end` or `error`.
+- The status is sent before the model answers, so a failure of the model is an `error` **event**, not a
+  status code. A stream that ends with neither ending was cut off.
+- Lines starting with `:` are heartbeats, sent after 10 s of silence. Ignore them.
+- Closing the connection cancels the model call.
+- `503 assistant_unavailable` if no model is configured (`MODEL_URL`).
+- Each message is answered on its own: earlier messages are not sent to the model.
+
 ## 3. Errors
 
 Every error, including validation errors, has this shape:
@@ -362,6 +375,7 @@ Every error, including validation errors, has this shape:
 | 429 | `too_many_attempts` | `POST /auth/login` after too many failed logins (has a `Retry-After` header) |
 | 429 | `rate_limited` | any logged-in route, after more than 60 requests at once (then 1 per second) from one user (has a `Retry-After` header) |
 | 500 | `internal_error` | an unhandled server error (no internal details leaked) |
+| 503 | `assistant_unavailable` | `POST /assistant/chat` when `MODEL_URL` is not set |
 | 503 | `temporarily_unavailable` | an edit that kept colliding with other simultaneous changes after 3 attempts (has `Retry-After: 1`; nothing was saved) |
 | 503 | `temporarily_unavailable` | `POST /auth/login` or `/auth/password-reset/request` while the server can't count attempts (has `Retry-After: 5`) |
 

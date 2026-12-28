@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from functools import cache
 from typing import Annotated, TypeVar
 
+import httpx
 from fastapi import Depends, Header, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
@@ -29,6 +30,7 @@ from notes_api.google import (
     make_google_client,
 )
 from notes_api.jobs import JobQueue
+from notes_api.model_client import TIMEOUT, ModelClient, StubModelClient
 from notes_api.rate_limit import RateLimiter, rate_limiter_from_env
 from notes_api.redis_client import make_redis
 from notes_api.redis_throttle import redis_auth_throttle
@@ -258,6 +260,44 @@ def current_user(
             headers={"Retry-After": str(wait)},
         )
     return user
+
+
+def current_user_no_session(
+    user: Annotated[User, Depends(current_user)],
+    session: Annotated[Session, Depends(get_session)],
+) -> User:
+    """current_user, then give the database connection back at once.
+
+    A streamed answer can last a minute, and FastAPI keeps get_session open until the response is
+    finished. Without this, 30 people chatting would use up the pool and stop the whole API.
+    """
+    session.close()
+    return user
+
+
+# ---------- the assistant ----------
+
+
+@cache  # one client (and connection pool) per process; main.py closes it at shutdown
+def _model_client_for(url: str) -> StubModelClient:
+    return StubModelClient(httpx.AsyncClient(base_url=url, timeout=TIMEOUT))
+
+
+def get_model_client() -> ModelClient:
+    """MODEL_URL is optional: without it the rest of the app works and the assistant says 503."""
+    url = os.environ.get("MODEL_URL")
+    if not url:
+        raise APIError(
+            503, "assistant_unavailable", "The assistant is not set up here."
+        )
+    return _model_client_for(url)
+
+
+async def close_model_client() -> None:
+    url = os.environ.get("MODEL_URL")
+    if url and _model_client_for.cache_info().currsize:
+        await _model_client_for(url).aclose()
+        _model_client_for.cache_clear()
 
 
 # ---------- the request body ----------

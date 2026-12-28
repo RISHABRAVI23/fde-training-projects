@@ -10,7 +10,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from notes_api.main import app
-from notes_api.routers import auth, exports, health, notes
+from notes_api.routers import assistant, auth, exports, health, notes
 
 from tests.conftest import make_user
 from tests.helpers import if_match
@@ -43,6 +43,7 @@ PROTECTED: set[Route] = {
     ("POST", "/exports"),
     ("GET", "/exports/{export_id}"),
     ("GET", "/exports/{export_id}/download"),
+    ("POST", "/assistant/chat"),
 }
 
 # A valid body for each route that takes one, so the request reaches the auth check
@@ -96,7 +97,13 @@ def test_no_route_hides_from_the_openapi_document() -> None:
     include_in_schema=False would slip past it, so none may be."""
     hidden = [
         route.path
-        for router in (auth.router, notes.router, exports.router, health.router)
+        for router in (
+            auth.router,
+            notes.router,
+            exports.router,
+            assistant.router,
+            health.router,
+        )
         for route in router.routes
         if isinstance(route, APIRoute) and not route.include_in_schema
     ]

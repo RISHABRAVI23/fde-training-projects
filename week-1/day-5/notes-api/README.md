@@ -59,6 +59,14 @@ curl -s "http://127.0.0.1:8000/notes?tag=home" -H "Authorization: Bearer $TOKEN"
 ```
 Every `/notes` route needs the token: notes are private to their owner and the users they're shared with.
 
+## The assistant
+`POST /assistant/chat` streams an answer from a model server. Set `MODEL_URL` to its address; without it
+the route answers 503 and everything else works. How to run it with the stub model and the chat page:
+`week-3/day-2/chat-ui/README.md`. The containers do not set `MODEL_URL` yet.
+
+Every call writes one `notes_api.usage` line with its outcome and token counts. A call that was stopped
+or failed has only an estimate, marked `~`.
+
 ## The worker (emails and exports)
 Slow work does not happen inside a request. The API writes a **job** to the `jobs` table and answers;
 a separate process does the work. Start it in its own terminal, with the same `DATABASE_URL` and
@@ -201,6 +209,9 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/redis_throttle.py` | the same limits stored in Redis, which the app uses |
 | `notes_api/rate_limit.py`, `token_bucket.lua` | the per-user request limit |
 | `notes_api/google.py` | sign in with Google: the PKCE authorization-code flow and every ID-token check; no FastAPI |
+| `notes_api/assistant.py` | relays one model reply to one browser: heartbeats, cancelling, usage |
+| `notes_api/model_client.py` | the `ModelClient` Protocol and the stub client: timeouts, retries before the first event only |
+| `notes_api/stream_contract.py` | the events of a streamed answer (a copy of `week-3/day-2/stream_contract.py`) |
 | `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |
 | `migrations/` | Alembic: `env.py` reads `DATABASE_URL`; `versions/` holds the migrations |
