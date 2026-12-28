@@ -187,3 +187,11 @@ class ExportOut(BaseModel):
     created_at: Timestamp
     finished_at: Timestamp | None
     download_url: str | None
+
+
+class ChatIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: Annotated[
+        str, Field(min_length=1, max_length=2000), AfterValidator(_not_blank)
+    ]

@@ -19,7 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from notes_api import request_id
 from notes_api.db import database_url
-from notes_api.deps import MAX_BODY_BYTES
+from notes_api.deps import MAX_BODY_BYTES, close_model_client
 from notes_api.errors import (
     APIError,
     error_response,
@@ -43,7 +43,7 @@ from notes_api.exports import export_dir
 from notes_api.google import load_google_settings
 from notes_api.redis_client import redis_url
 from notes_api.retry import RetriesExhaustedError
-from notes_api.routers import auth, exports, health, notes
+from notes_api.routers import assistant, auth, exports, health, notes
 from notes_api.security import load_jwt_secret
 from notes_api.services import (
     CannotShareWithOwnerError,
@@ -67,10 +67,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     export_dir()  # also creates the folder, so a bad path fails now, not on someone's download
     load_google_settings()  # optional, but half a configuration is an error
     yield
+    await close_model_client()
 
 
 # The app's own INFO-level logs: admin actions, and (dev only) the "sent" emails.
-APP_LOGS = ("notes_api.audit", "notes_api.mail", "notes_api.access")
+APP_LOGS = (
+    "notes_api.audit",
+    "notes_api.mail",
+    "notes_api.access",
+    "notes_api.assistant",
+    "notes_api.model",
+    "notes_api.usage",
+)
 
 access_log = logging.getLogger("notes_api.access")
 
@@ -170,7 +178,7 @@ def _log_request(scope: Scope, status: int, seconds: float) -> None:
 
 
 def _is_api_path(path: str) -> bool:
-    return path == "/notes" or path.startswith(("/notes/", "/auth/"))
+    return path == "/notes" or path.startswith(("/notes/", "/auth/", "/assistant/"))
 
 
 @app.middleware("http")
@@ -204,4 +212,5 @@ app.add_middleware(RequestIdMiddleware)
 app.include_router(auth.router)
 app.include_router(notes.router)
 app.include_router(exports.router)
+app.include_router(assistant.router)
 app.include_router(health.router)

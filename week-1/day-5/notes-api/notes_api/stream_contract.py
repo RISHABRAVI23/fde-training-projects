@@ -1,0 +1,58 @@
+"""The stream contract: every event the assistant may send to the chat UI.
+
+One reply is always, in this order:
+    message_start, then any number of text_delta / tool_call,
+    then exactly one of message_end (it worked) or error (it did not).
+
+A copy of week-3/day-2/stream_contract.py, because the Docker image contains only this folder.
+tests/test_stream_contract.py fails if the two stop matching.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+
+class ContractModel(BaseModel):
+    # We always send every field, so the exported schema lists them all as required.
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+
+class MessageStart(ContractModel):
+    type: Literal["message_start"] = "message_start"
+    message_id: str
+
+
+class TextDelta(ContractModel):
+    type: Literal["text_delta"] = "text_delta"
+    text: str
+
+
+class ToolCall(ContractModel):
+    type: Literal["tool_call"] = "tool_call"
+    name: str
+    # Raw JSON text exactly as the model wrote it, so it may be malformed.
+    # Whoever runs the tool must parse and validate it first.
+    arguments: str
+
+
+class StreamError(ContractModel):
+    type: Literal["error"] = "error"
+    code: Literal["rate_limited", "timeout", "upstream_error", "internal"]
+    message: str  # safe to show to the user: no exception text
+    retryable: bool  # may the user usefully press "Try again"?
+    retry_after_seconds: float | None = Field(default=None, ge=0)
+
+
+class MessageEnd(ContractModel):
+    type: Literal["message_end"] = "message_end"
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+
+
+StreamEvent = Annotated[
+    MessageStart | TextDelta | ToolCall | StreamError | MessageEnd,
+    Field(discriminator="type"),
+]
+
+stream_event_adapter: TypeAdapter[StreamEvent] = TypeAdapter(StreamEvent)
