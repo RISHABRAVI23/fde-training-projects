@@ -1,0 +1,12 @@
+main { max-width: 44rem; margin: 0 auto; padding: 1.5rem 1rem; }
+h1 { font-size: 1.4rem; }
+.login { display: grid; gap: 0.9rem; max-width: 20rem; }
+.login label { display: grid; gap: 0.3rem; }
+.messages { display: grid; gap: 1rem; margin-bottom: 1.5rem; }
+.user { justify-self: end; max-width: 80%; margin: 0; padding: 0.6rem 0.9rem; border-radius: 0.8rem; background: var(--user); overflow-wrap: anywhere; }
+.reply { min-width: 0; overflow-wrap: anywhere; }
+.reply pre { overflow-x: auto; padding: 0.8rem; border-radius: 0.5rem; background: var(--code); }
+.note, .host, .blocked { color: var(--muted); font-size: 0.9rem; }
+.failure { color: var(--danger); }
+.ask { display: grid; grid-template-columns: 1fr auto auto; gap: 0.5rem; }
+.ask label { grid-column: 1 / -1; }

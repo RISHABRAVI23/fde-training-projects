@@ -1,0 +1,173 @@
+{
+  "$defs": {
+    "MessageEnd": {
+      "properties": {
+        "type": {
+          "const": "message_end",
+          "default": "message_end",
+          "title": "Type",
+          "type": "string"
+        },
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "MessageEnd",
+      "type": "object"
+    },
+    "MessageStart": {
+      "properties": {
+        "type": {
+          "const": "message_start",
+          "default": "message_start",
+          "title": "Type",
+          "type": "string"
+        },
+        "message_id": {
+          "title": "Message Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message_id"
+      ],
+      "title": "MessageStart",
+      "type": "object"
+    },
+    "StreamError": {
+      "properties": {
+        "type": {
+          "const": "error",
+          "default": "error",
+          "title": "Type",
+          "type": "string"
+        },
+        "code": {
+          "enum": [
+            "rate_limited",
+            "timeout",
+            "upstream_error",
+            "internal"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "title": "Retryable",
+          "type": "boolean"
+        },
+        "retry_after_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry After Seconds"
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "message",
+        "retryable",
+        "retry_after_seconds"
+      ],
+      "title": "StreamError",
+      "type": "object"
+    },
+    "TextDelta": {
+      "properties": {
+        "type": {
+          "const": "text_delta",
+          "default": "text_delta",
+          "title": "Type",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "TextDelta",
+      "type": "object"
+    },
+    "ToolCall": {
+      "properties": {
+        "type": {
+          "const": "tool_call",
+          "default": "tool_call",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "arguments": {
+          "title": "Arguments",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "arguments"
+      ],
+      "title": "ToolCall",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "error": "#/$defs/StreamError",
+      "message_end": "#/$defs/MessageEnd",
+      "message_start": "#/$defs/MessageStart",
+      "text_delta": "#/$defs/TextDelta",
+      "tool_call": "#/$defs/ToolCall"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/MessageStart"
+    },
+    {
+      "$ref": "#/$defs/TextDelta"
+    },
+    {
+      "$ref": "#/$defs/ToolCall"
+    },
+    {
+      "$ref": "#/$defs/StreamError"
+    },
+    {
+      "$ref": "#/$defs/MessageEnd"
+    }
+  ]
+}

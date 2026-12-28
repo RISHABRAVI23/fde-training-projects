@@ -1,0 +1,11 @@
+:root {
+  color-scheme: light dark;
+  --user: light-dark(#e3ecfa, #263a57);
+  --code: light-dark(#f2f2f0, #242424);
+  --muted: light-dark(#5c5c5c, #a8a8a8);
+  --danger: light-dark(#a32020, #ff9a92);
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+body { margin: 0; }
+input, button { font: inherit; padding: 0.5rem 0.7rem; }
+:focus-visible { outline: 2px solid; outline-offset: 2px; }
