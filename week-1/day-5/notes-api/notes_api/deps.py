@@ -20,7 +20,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.cache import CachedNoteRepo
-from notes_api.claude_client import ClaudeModelClient
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
 from notes_api.exports import export_dir
@@ -31,6 +30,7 @@ from notes_api.google import (
     make_google_client,
 )
 from notes_api.jobs import TAG_NOTE, JobQueue
+from notes_api.metered_client import MeteredModelClient
 from notes_api.model_client import ModelClient, StubModelClient
 from notes_api.model_factory import make_model_client
 from notes_api.model_settings import (
@@ -312,7 +312,7 @@ def current_user_no_session(
 
 
 @cache  # one client (and connection pool) per process; main.py closes it at shutdown
-def _model_client_for(settings: ModelSettings) -> StubModelClient | ClaudeModelClient:
+def _model_client_for(settings: ModelSettings) -> StubModelClient | MeteredModelClient:
     return make_model_client(settings, load_prompt(ASSISTANT_PROMPT))
 
 

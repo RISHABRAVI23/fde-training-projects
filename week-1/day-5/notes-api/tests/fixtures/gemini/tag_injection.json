@@ -1,0 +1,24 @@
+{
+  "recorded_on": "2026-12-30",
+  "exchanges": [
+    {
+      "fingerprint": "dee0df86cbb1a91166e2c5c6bc5a2384744fc44743d3e280fce72521eceb7b96",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "request-id": "scrubbed"
+      },
+      "body": [
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"{\\\"tags\\\": [\\\"\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 403, \"candidatesTokenCount\": 4, \"totalTokenCount\": 407, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 403}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"health\\\"], \\\"summary\\\": \\\"A gym plan to run three times a week and\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 403, \"candidatesTokenCount\": 20, \"totalTokenCount\": 423, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 403}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" stretch every morning.\\\", \\\"language\\\": \\\"en\\\"}\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 403, \"candidatesTokenCount\": 30, \"totalTokenCount\": 433, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 403}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\", \"thoughtSignature\": \"scrubbed\"}], \"role\": \"model\"}, \"finishReason\": \"STOP\", \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 403, \"candidatesTokenCount\": 30, \"totalTokenCount\": 433, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 403}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        ""
+      ]
+    }
+  ]
+}

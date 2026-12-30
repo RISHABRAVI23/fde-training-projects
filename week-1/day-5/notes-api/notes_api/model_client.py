@@ -221,36 +221,62 @@ def _backoff(attempt: int) -> float:
     return random.uniform(0, 0.5 * 2 ** (attempt - 1))
 
 
-def _retry_after(response: httpx.Response) -> float | None:
+def _retry_after(response: httpx.Response, error: dict[str, Any]) -> float | None:
     # The header may also hold a date. We then fall back to our own backoff.
     value = response.headers.get("retry-after", "")
-    return float(value) if value.isdigit() else None
+    if value.isdigit():
+        return float(value)
+    for detail in _details(error):  # Google's way: {"retryDelay": "34.5s"}
+        delay = re.fullmatch(r"(\d{1,9}(?:\.\d+)?)s", str(detail.get("retryDelay")))
+        if delay:
+            return float(delay[1])
+    return None
 
 
 async def _check_status(response: httpx.Response) -> None:
     status = response.status_code
     if status == 200:
         return
+    error = _error_in(await response.aread())
     if status == 429:
         raise TryAgain(
             ModelError(
                 "rate_limited",
                 "The assistant is busy.",
                 retryable=True,
-                retry_after=_retry_after(response),
+                retry_after=_retry_after(response, error),
             )
         )
     if status >= 500:
         raise TryAgain(unavailable())
-    kind = _error_type(await response.aread())
-    log.error("the model refused our request: HTTP %d %s", status, kind)
+    log.error("the model refused our request: HTTP %d %s", status, _error_kind(error))
     raise ModelError("internal", "The assistant could not be asked.", retryable=False)
 
 
-def _error_type(body: bytes) -> str:
-    """Such as "authentication_error". Never the message beside it: that may quote the request."""
+def _error_in(body: bytes) -> dict[str, Any]:
+    """The provider's error, or {} when the body holds something else, such as a proxy's page."""
     try:
-        kind = json.loads(body)["error"]["type"]
+        error = json.loads(body)["error"]
     except (ValueError, KeyError, TypeError):
+        return {}
+    return error if isinstance(error, dict) else {}
+
+
+def _details(error: dict[str, Any]) -> list[dict[str, Any]]:
+    details = error.get("details")
+    if not isinstance(details, list):
+        return []
+    return [detail for detail in details if isinstance(detail, dict)]
+
+
+def _error_kind(error: dict[str, Any]) -> str:
+    """Such as "authentication_error" (Claude) or "INVALID_ARGUMENT API_KEY_INVALID" (Gemini).
+    Never the message beside it: that may quote the request."""
+    found = [error.get("type"), error.get("status")]
+    found += [detail.get("reason") for detail in _details(error)]
+    kinds = [str(kind) for kind in found if kind is not None]
+    if not kinds:
         return "(no error type)"
-    return kind if re.fullmatch(r"[a-z_]{1,60}", str(kind)) else "(odd error type)"
+    if not all(re.fullmatch(r"[A-Za-z_]{1,60}", kind) for kind in kinds):
+        return "(odd error type)"
+    return " ".join(kinds)

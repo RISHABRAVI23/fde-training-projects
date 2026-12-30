@@ -66,16 +66,16 @@ containers do not set any of these variables yet.
 
 | Variable | Meaning |
 |---|---|
-| `MODEL_PROVIDER` | `stub` (the default) or `claude` |
+| `MODEL_PROVIDER` | `stub` (the default), `claude` or `gemini` |
 | `MODEL_URL` | stub: its address |
-| `ANTHROPIC_API_KEY` | claude: the key. Never commit it |
-| `MODEL_NAME` | claude: such as `claude-haiku-5-5` |
-| `MODEL_PRICE_INPUT`, `MODEL_PRICE_OUTPUT`, `MODEL_PRICE_CACHE_WRITE`, `MODEL_PRICE_CACHE_READ` | claude: dollars per million tokens, from the provider's price page |
-| `MODEL_MAX_TOKENS` | claude, optional: the most one reply may use, thinking included (4096) |
-| `MODEL_EFFORT` | claude, optional: `low` (the default) to `max`. More effort means more thinking, cost and waiting |
+| `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | the key of the provider you chose. Never commit it |
+| `MODEL_NAME` | such as `claude-haiku-5-5` or `gemini-3.5-flash-lite` |
+| `MODEL_PRICE_INPUT`, `MODEL_PRICE_OUTPUT`, `MODEL_PRICE_CACHE_WRITE`, `MODEL_PRICE_CACHE_READ` | dollars per million tokens, from the provider's price page. Gemini does not use `CACHE_WRITE` |
+| `MODEL_MAX_TOKENS` | optional: the most one reply may use, thinking included (4096) |
+| `MODEL_EFFORT` | optional: claude `low` (the default) to `max`, gemini `minimal` to `xhigh` (not every model has all). More effort means more thinking, cost and waiting |
 
-With `claude`, a missing value stops the app at startup. Every request to Claude writes one `model_call`
-line: model, prompt version, tokens, cost, time to first text, and Claude's request id. After a call that
+With `claude` or `gemini`, a missing value stops the app at startup. Every request writes one `model_call`
+line: model, prompt version, tokens, cost, time to first text, and the provider's id for it. After a call that
 broke off, `>=` marks a lower bound. To check a key by hand (this costs money):
 `python -m scripts.try_model "What is a token?"`
 
@@ -87,7 +87,8 @@ With `AUTO_TAGGING=on` (the default is `off`), saving a new note or a changed ti
 `tag_note` job. The worker sends the note's text to the model set up above and stores up to three suggested
 tags, a summary and the language in `note_ai`. The owner sees them as `ai` in `GET /notes/{id}`.
 
-**This sends the text of notes to the model's provider**, and every job costs money. Set the same variables
+**This sends the text of notes to the model's provider**, and every job costs money. On Gemini's free tier
+it costs nothing, but Google uses the content to improve its products: use invented notes only. Set the same variables
 for the API (which queues) and the worker (which calls the model).
 
 - The reply is checked by `tagging.py`. An invalid one goes back once with the reasons, then the job is `dead`.
@@ -202,19 +203,19 @@ and empty every table before each test; they never touch `notes`.
 
 A test that tries to reach another computer fails (`blocked_hosts` in `tests/conftest.py`).
 
-### Recorded Claude replies
-`tests/test_recordings.py` replays real replies saved in `tests/fixtures/claude/`: free and offline. A test
+### Recorded model replies
+`tests/test_recordings.py` replays real replies saved in `tests/fixtures/`: free and offline. A test
 whose reply is not recorded yet is **skipped**, with the command that records it.
 ```
-python -m scripts.record_model bad_key       # free, needs no key
-python -m scripts.record_model               # all cases: needs ANTHROPIC_API_KEY, asks before it spends
+python -m scripts.record_model gemini/bad_key   # free, needs no key
+python -m scripts.record_model gemini           # all Gemini cases: needs GEMINI_API_KEY, asks first
 ```
 - After changing a prompt, the model or the token limit, the replay fails with "record it again". That is meant:
   an old answer proves nothing about a new question.
 - Only an allowed list of fields is saved: no key, ids, headers or request text. The reply's own text is
   saved, so **record invented notes only** (they are in `tests/recordings.py`), and read a file before
   committing it.
-- A replay tests our code, not the model: it cannot notice that Claude now answers differently.
+- A replay tests our code, not the model: it cannot notice that a model now answers differently.
 
 ## Secret scanning
 - **Before each commit:** the gitleaks pre-commit hook blocks a commit that contains a secret.
@@ -255,7 +256,8 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/google.py` | sign in with Google: the PKCE authorization-code flow and every ID-token check; no FastAPI |
 | `notes_api/assistant.py` | relays one model reply to one browser: heartbeats, cancelling, usage |
 | `notes_api/model_client.py` | the `ModelClient` Protocol, the stub client, and what all clients share: timeouts, retries before the first event only |
-| `notes_api/claude_client.py` | Claude: the request, its events translated to our contract, the cost of each call |
+| `notes_api/metered_client.py` | what paid providers share: retries, and one record per call with its cost |
+| `notes_api/claude_client.py`, `gemini_client.py` | per provider: the request, and its events translated to our contract |
 | `notes_api/tagging.py`, `model_factory.py` | suggested tags: the prompt's data, checking the reply, one repair; which client the settings ask for |
 | `notes_api/model_settings.py`, `prompts/` | which model and at what price; the prompts, one file per version |
 | `notes_api/stream_contract.py` | the events of a streamed answer (a copy of `week-3/day-2/stream_contract.py`) |

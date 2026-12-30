@@ -24,7 +24,7 @@ from pydantic import (
 
 from notes_api.model_client import ModelClient, ModelError
 from notes_api.model_factory import make_model_client
-from notes_api.model_settings import ClaudeSettings, ModelSettings
+from notes_api.model_settings import ModelSettings, PaidSettings
 from notes_api.prompts import Prompt
 
 TAGGING_PROMPT = "tagging_v1"
@@ -175,7 +175,7 @@ class ModelTagger:
         self._settings = settings
         self._prompt = prompt
         self._transport = transport
-        self.model = settings.model if isinstance(settings, ClaudeSettings) else "stub"
+        self.model = settings.model if isinstance(settings, PaidSettings) else "stub"
         self.prompt_version = prompt.version
 
     def tag(self, title: str, body: str, allowed: Sequence[str]) -> NoteTags:

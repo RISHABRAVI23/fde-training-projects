@@ -2,6 +2,7 @@
 
 MODEL_PROVIDER=stub (the default)   MODEL_URL
 MODEL_PROVIDER=claude               ANTHROPIC_API_KEY, MODEL_NAME and the four MODEL_PRICE_* below
+MODEL_PROVIDER=gemini               GEMINI_API_KEY, MODEL_NAME and the same, without CACHE_WRITE
 AUTO_TAGGING=on                     also send every new or edited note to that model (default: off)
 
 Prices have no defaults on purpose: a forgotten price would quietly make every cost wrong.
@@ -13,7 +14,14 @@ import os
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+GEMINI_EFFORTS = (
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)  # not every model has all
 DEFAULT_EFFORT = "low"
 DEFAULT_MAX_TOKENS = 4096
 MILLION = Decimal(1_000_000)
@@ -57,7 +65,7 @@ class StubSettings:
 
 
 @dataclass(frozen=True)
-class ClaudeSettings:
+class PaidSettings:
     api_key: str = field(repr=False)  # so that printing the settings cannot leak it
     model: str
     prices: Prices
@@ -65,7 +73,17 @@ class ClaudeSettings:
     effort: str = DEFAULT_EFFORT
 
 
-ModelSettings = StubSettings | ClaudeSettings
+@dataclass(frozen=True)
+class ClaudeSettings(PaidSettings):
+    pass
+
+
+@dataclass(frozen=True)
+class GeminiSettings(PaidSettings):
+    pass
+
+
+ModelSettings = StubSettings | ClaudeSettings | GeminiSettings
 
 
 def load_model_settings() -> ModelSettings | None:
@@ -75,9 +93,6 @@ def load_model_settings() -> ModelSettings | None:
         url = os.environ.get("MODEL_URL")
         return StubSettings(url) if url else None
     if provider == "claude":
-        effort = os.environ.get("MODEL_EFFORT") or DEFAULT_EFFORT
-        if effort not in EFFORTS:
-            raise RuntimeError(f"MODEL_EFFORT must be one of: {', '.join(EFFORTS)}.")
         return ClaudeSettings(
             api_key=_required("ANTHROPIC_API_KEY"),
             model=_required("MODEL_NAME"),
@@ -88,9 +103,22 @@ def load_model_settings() -> ModelSettings | None:
                 cache_read=_price("MODEL_PRICE_CACHE_READ"),
             ),
             max_tokens=_max_tokens(),
-            effort=effort,
+            effort=_effort(CLAUDE_EFFORTS),
         )
-    raise RuntimeError("MODEL_PROVIDER must be stub or claude.")
+    if provider == "gemini":
+        return GeminiSettings(
+            api_key=_required("GEMINI_API_KEY"),
+            model=_required("MODEL_NAME"),
+            prices=Prices(
+                input=_price("MODEL_PRICE_INPUT"),
+                output=_price("MODEL_PRICE_OUTPUT"),
+                cache_write=Decimal(0),  # Gemini does not report cache writes
+                cache_read=_price("MODEL_PRICE_CACHE_READ"),
+            ),
+            max_tokens=_max_tokens(),
+            effort=_effort(GEMINI_EFFORTS),
+        )
+    raise RuntimeError("MODEL_PROVIDER must be stub, claude or gemini.")
 
 
 def load_tagging_settings() -> ModelSettings | None:
@@ -110,7 +138,7 @@ def load_tagging_settings() -> ModelSettings | None:
 def _required(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
-        raise RuntimeError(f"MODEL_PROVIDER=claude needs {name}.")
+        raise RuntimeError(f"This MODEL_PROVIDER needs {name}.")
     return value
 
 
@@ -122,6 +150,13 @@ def _price(name: str) -> Decimal:
     if not price.is_finite() or price < 0:
         raise RuntimeError(f"{name} must be dollars per million tokens, such as 0.10.")
     return price
+
+
+def _effort(allowed: tuple[str, ...]) -> str:
+    effort = os.environ.get("MODEL_EFFORT") or DEFAULT_EFFORT
+    if effort not in allowed:
+        raise RuntimeError(f"MODEL_EFFORT must be one of: {', '.join(allowed)}.")
+    return effort
 
 
 def _max_tokens() -> int:

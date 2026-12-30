@@ -1,8 +1,8 @@
-"""Record real Claude replies for the tests. EVERY CASE EXCEPT bad_key COSTS A LITTLE MONEY.
+"""Record real model replies for the tests. Apart from bad_key, THIS CAN COST A LITTLE MONEY.
 
-    python -m scripts.record_model bad_key          # free, needs no key
-    python -m scripts.record_model tag_english      # needs ANTHROPIC_API_KEY
-    python -m scripts.record_model                  # every case
+    python -m scripts.record_model gemini/bad_key       # free, needs no key
+    python -m scripts.record_model gemini/tag_english   # needs GEMINI_API_KEY
+    python -m scripts.record_model gemini               # every Gemini case
 
 Run it by hand after changing a prompt or the model. Read the new files before committing them.
 No test and no CI job runs it. The notes it sends are invented: see tests/recordings.py.
@@ -18,7 +18,7 @@ import httpx
 from notes_api.model_settings import MILLION
 from notes_api.prompts import load_prompt
 from notes_api.tagging import TAGGING_PROMPT, InvalidModelOutput, UnusableReply
-from tests.recordings import CASES, MODEL, PRICES, Case, RecordingTransport
+from tests.recordings import CASES, KEY_NAMES, Case, RecordingTransport
 
 MADE_UP_KEY = "not-a-real-key"
 
@@ -29,8 +29,9 @@ def most_it_can_cost(case: Case) -> Decimal:
         return Decimal(0)
     prompts = load_prompt(TAGGING_PROMPT).text + load_prompt("assistant_v1").text
     given = len((prompts + case.sent).encode()) + case.max_tokens  # + the first reply
-    dearest = max(PRICES.input, PRICES.cache_write)
-    return 2 * (given * dearest + case.max_tokens * PRICES.output) / MILLION
+    prices = case.model.prices
+    dearest = max(prices.input, prices.cache_write)
+    return 2 * (given * dearest + case.max_tokens * prices.output) / MILLION
 
 
 def record(case: Case, api_key: str) -> bool:
@@ -57,27 +58,41 @@ def record(case: Case, api_key: str) -> bool:
     return True
 
 
+def _chosen(name: str) -> list[Case]:
+    """A case by its name, or every case of a provider."""
+    return [c for c in CASES.values() if name in (c.name, c.name.split("/")[0])]
+
+
 def main(names: list[str]) -> int:
     if os.environ.get("CI"):
         print("Not in CI: recording costs money.")
         return 1
-    unknown = sorted(set(names) - set(CASES))
+    unknown = [name for name in names if not _chosen(name)]
     if unknown:
         print(f"Unknown: {', '.join(unknown)}. Choose from: {', '.join(CASES)}")
         return 1
-    cases = [CASES[name] for name in names or CASES]
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    cases = [case for name in names or CASES for case in _chosen(name)]
     paid = [case for case in cases if case.needs_key]
-    if paid and not api_key:
-        print("Set ANTHROPIC_API_KEY first. Only bad_key can be recorded without it.")
+    keys = {
+        name: os.environ.get(name, "").strip()
+        for name in {KEY_NAMES[case.model] for case in paid}
+    }
+    missing = [name for name, key in keys.items() if not key]
+    if missing:
+        print(f"Set {missing[0]} first. Only bad_key can be recorded without a key.")
         return 1
     if paid:
         most = sum(most_it_can_cost(case) for case in paid)
-        print(f"{len(paid)} paid case(s) with {MODEL}: at most about ${most:.3f}.")
+        models = ", ".join(sorted({case.model.model for case in paid}))
+        print(f"{len(paid)} case(s) with {models}: at most about ${most:.3f},")
+        print("or nothing when the key is on a free tier.")
         if input("Type yes to go on: ").strip() != "yes":
             print("Stopped. Nothing was sent.")
             return 1
-    saved = [record(case, api_key if case.needs_key else MADE_UP_KEY) for case in cases]
+    saved = [
+        record(case, keys[KEY_NAMES[case.model]] if case.needs_key else MADE_UP_KEY)
+        for case in cases
+    ]
     return 0 if all(saved) else 1
 
 

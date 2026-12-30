@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 from notes_api.model_settings import (
     ClaudeSettings,
+    GeminiSettings,
     Prices,
     StubSettings,
     TokenCounts,
@@ -21,12 +22,20 @@ CLAUDE = {
     "MODEL_PRICE_CACHE_WRITE": "0.125",
     "MODEL_PRICE_CACHE_READ": "0.01",
 }
+GEMINI = {
+    "MODEL_PROVIDER": "gemini",
+    "GEMINI_API_KEY": "test-secret",
+    "MODEL_NAME": "gemini-3.5-flash-lite",
+    "MODEL_PRICE_INPUT": "0.30",
+    "MODEL_PRICE_OUTPUT": "2.50",
+    "MODEL_PRICE_CACHE_READ": "0.03",
+}
 OPTIONAL = ("AUTO_TAGGING", "MODEL_URL", "MODEL_MAX_TOKENS", "MODEL_EFFORT")
 
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*CLAUDE, *OPTIONAL):
+    for name in (*CLAUDE, *GEMINI, *OPTIONAL):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -55,11 +64,26 @@ def test_claude(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "secret" not in repr(settings)
 
 
-@pytest.mark.parametrize("missing", [n for n in CLAUDE if n != "MODEL_PROVIDER"])
+def test_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
+    use(monkeypatch, GEMINI)
+    settings = load_model_settings()
+    assert isinstance(settings, GeminiSettings)
+    assert settings.model == "gemini-3.5-flash-lite"
+    assert settings.prices.cache_read == Decimal("0.03")
+    assert "secret" not in repr(settings)
+    monkeypatch.setenv("MODEL_EFFORT", "max")  # Claude has it, Gemini does not
+    with pytest.raises(RuntimeError, match="MODEL_EFFORT"):
+        load_model_settings()
+
+
+@pytest.mark.parametrize(
+    ("provider", "missing"),
+    [(p, n) for p in (CLAUDE, GEMINI) for n in p if n != "MODEL_PROVIDER"],
+)
 def test_half_a_configuration_is_an_error(
-    missing: str, monkeypatch: pytest.MonkeyPatch
+    provider: dict[str, str], missing: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    use(monkeypatch, {**CLAUDE, missing: " "})
+    use(monkeypatch, {**provider, missing: " "})
     with pytest.raises(RuntimeError, match=missing):
         load_model_settings()
 

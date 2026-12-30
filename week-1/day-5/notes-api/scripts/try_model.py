@@ -1,4 +1,4 @@
-"""Ask the configured model one question. With MODEL_PROVIDER=claude THIS COSTS MONEY.
+"""Ask the configured model one question. With claude or gemini THIS CAN COST MONEY.
 
     python -m scripts.try_model "What is a token?"
 

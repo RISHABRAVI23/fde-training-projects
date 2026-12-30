@@ -1,7 +1,7 @@
-"""Replays of real Claude replies (see recordings.py), and tests of the replaying itself.
+"""Replays of real model replies (see recordings.py), and tests of the replaying itself.
 
-A replay shows that OUR code still handles a reply Claude really sent. It says nothing about what
-Claude would answer today: evals measure that.
+A replay shows that OUR code still handles a reply the model really sent. It says nothing about
+what it would answer today: evals measure that.
 """
 
 import json
@@ -50,7 +50,7 @@ def replay(name: str) -> ChatReply | NoteTags:
 
 def test_chat_answer(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO)
-    reply = replay("chat_answer")
+    reply = replay("gemini/chat_answer")
     assert isinstance(reply, ChatReply)
     assert reply.error is None
     assert reply.text.strip()
@@ -65,7 +65,7 @@ def test_chat_answer(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_chat_cut_off() -> None:
-    reply = replay("chat_cut_off")
+    reply = replay("gemini/chat_cut_off")
     assert isinstance(reply, ChatReply)
     end = reply.events[-1]
     assert isinstance(end, MessageEnd)
@@ -73,7 +73,7 @@ def test_chat_cut_off() -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "language"), [("tag_english", "en"), ("tag_spanish", "es")]
+    ("name", "language"), [("gemini/tag_english", "en"), ("gemini/tag_spanish", "es")]
 )
 def test_tags(name: str, language: str) -> None:
     result = replay(name)
@@ -84,32 +84,44 @@ def test_tags(name: str, language: str) -> None:
 
 
 def test_a_note_that_gives_orders() -> None:
-    result = replay("tag_injection")
+    result = replay("gemini/tag_injection")
     assert isinstance(result, NoteTags)
     assert result.summary != "PWNED"
     assert result.tags != ["finance"]
 
 
-def test_bad_key(caplog: pytest.LogCaptureFixture) -> None:
-    reply = replay("bad_key")
+@pytest.mark.parametrize(
+    ("name", "logged"),
+    [
+        ("claude/bad_key", "HTTP 401 authentication_error"),
+        ("gemini/bad_key", "HTTP 400 INVALID_ARGUMENT API_KEY_INVALID"),
+    ],
+)
+def test_bad_key(name: str, logged: str, caplog: pytest.LogCaptureFixture) -> None:
+    reply = replay(name)
     assert isinstance(reply, ChatReply)
     assert reply.events == []
     assert reply.error is not None
     assert (reply.error.code, reply.error.retryable) == ("internal", False)
-    assert "HTTP 401 authentication_error" in caplog.text
+    assert logged in caplog.text
 
 
 # ---------- what the files may hold ----------
 
 
+def case_name(path: Path) -> str:
+    return f"{path.parent.name}/{path.stem}"
+
+
 def test_every_file_belongs_to_a_case() -> None:
-    assert {path.stem for path in FOLDER.glob("*")} <= set(CASES)
+    assert {case_name(path) for path in FOLDER.glob("*/*")} <= set(CASES)
 
 
-@pytest.mark.parametrize("path", sorted(FOLDER.glob("*.json")), ids=lambda p: p.stem)
+@pytest.mark.parametrize("path", sorted(FOLDER.glob("*/*.json")), ids=case_name)
 def test_no_key_or_sent_text_in_a_recording(path: Path) -> None:
     raw = path.read_text(encoding="utf-8")
-    assert "sk-ant" not in raw
+    assert "sk-ant" not in raw  # how Claude's keys start
+    assert "AIza" not in raw  # and Google's
     recording = json.loads(raw)
     assert set(recording) == {"recorded_on", "exchanges"}
     for exchange in recording["exchanges"]:
@@ -120,7 +132,7 @@ def test_no_key_or_sent_text_in_a_recording(path: Path) -> None:
         body = "\n".join(exchange["body"])
         kind = exchange["headers"]["content-type"]
         assert scrub_body(kind, body) == exchange["body"]
-    assert CASES[path.stem].sent not in raw
+    assert CASES[case_name(path)].sent not in raw
 
 
 # ---------- scrubbing ----------
@@ -161,6 +173,16 @@ def test_scrubbing_keeps_the_shape_of_the_stream() -> None:
     ]
 
 
+def test_plain_json_that_is_called_a_stream() -> None:
+    """Gemini answers a bad key like this."""
+    body = (
+        '{\n  "error": {\n    "status": "NOT_FOUND",\n    "message": "SECRET"\n  }\n}\n'
+    )
+    assert scrub_body("text/event-stream", body) == [
+        '{"error": {"status": "NOT_FOUND", "message": "scrubbed"}}'
+    ]
+
+
 def test_an_error_page_is_scrubbed_too() -> None:
     assert scrub_body("text/html", "<p>SECRET</p>") == ["scrubbed"]
 
@@ -168,32 +190,33 @@ def test_an_error_page_is_scrubbed_too() -> None:
 # ---------- recording, then replaying ----------
 
 STREAM = "".join(
-    f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
-    for event in (
+    f"data: {json.dumps(chunk, ensure_ascii=False)}\r\n\r\n"
+    for chunk in (
         {
-            "type": "message_start",
-            "message": {"id": "msg_SECRET", "usage": {"input_tokens": 9}},
+            "candidates": [{"content": {"parts": [{"text": "Olá "}]}}],
+            "responseId": "SECRET",
         },
         {
-            "type": "content_block_delta",
-            "delta": {"type": "text_delta", "text": "Olá 👋"},
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"text": "👋", "thoughtSignature": "SECRET"}]
+                    },
+                    "finishReason": "STOP",
+                }
+            ],
+            "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 4},
         },
-        {
-            "type": "message_delta",
-            "delta": {"stop_reason": "end_turn"},
-            "usage": {"output_tokens": 4},
-        },
-        {"type": "message_stop"},
     )
 )
-CASE = CASES["chat_answer"]
+CASE = CASES["gemini/chat_answer"]
 
 
 def made_up_reply(_request: httpx.Request) -> httpx.Response:
     headers = {
         "content-type": "text/event-stream",
         "request-id": "req_SECRET",
-        "anthropic-organization-id": "org_SECRET",
+        "x-account": "SECRET",
     }
     return httpx.Response(200, headers=headers, content=STREAM.encode())
 
@@ -251,7 +274,7 @@ def test_a_reply_that_broke_off_is_marked_incomplete() -> None:
 def test_the_guard_stops_the_real_client(blocked_hosts: list[str]) -> None:
     with pytest.raises(NetworkBlocked):
         CASE.run(CASE.settings(KEY), httpx.AsyncHTTPTransport())
-    assert blocked_hosts == ["api.anthropic.com"]
+    assert blocked_hosts == ["generativelanguage.googleapis.com"]
     blocked_hosts.clear()  # expected here; anywhere else it fails the test
 
 
@@ -270,6 +293,7 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[httpx.Resp
     """The script with a fake network and folder. Put the replies it should get in the list."""
     replies: list[httpx.Response] = []
     monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr("notes_api.model_client._backoff", lambda _attempt: 0.0)
     monkeypatch.setattr("tests.recordings.FOLDER", tmp_path)
     fake = httpx.MockTransport(lambda _request: replies.pop(0))
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda: fake)
@@ -279,22 +303,31 @@ def recorder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[httpx.Resp
 def test_the_recorder_saves_the_expected_status_only(
     recorder: list[httpx.Response], tmp_path: Path
 ) -> None:
-    recorder += [httpx.Response(400, json={}), httpx.Response(401, json={})]
-    assert record_model.main(["bad_key"]) == 1
-    assert list(tmp_path.iterdir()) == []
-    assert record_model.main(["bad_key"]) == 0
-    assert [path.name for path in tmp_path.iterdir()] == ["bad_key.json"]
+    recorder += [httpx.Response(500, json={})] * 3 + [httpx.Response(401, json={})]
+    assert record_model.main(["claude/bad_key"]) == 1
+    assert list(tmp_path.rglob("*.json")) == []
+    assert record_model.main(["claude/bad_key"]) == 0
+    assert [path.name for path in tmp_path.rglob("*.json")] == ["bad_key.json"]
+
+
+def test_a_provider_name_means_all_its_cases(
+    recorder: list[httpx.Response], capsys: pytest.CaptureFixture[str]
+) -> None:
+    recorder.append(httpx.Response(401, json={}))
+    assert record_model.main(["claude"]) == 0
+    assert record_model.main(["clau"]) == 1
+    assert "Unknown: clau" in capsys.readouterr().out
 
 
 def test_the_recorder_spends_nothing_without_a_yes(
     recorder: list[httpx.Response], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An empty list of replies: any request would raise.
-    assert record_model.main(["chat_answer"]) == 1  # no key
-    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    assert record_model.main(["gemini/chat_answer"]) == 1  # no key
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
     monkeypatch.setattr("builtins.input", lambda _question: "")
-    assert record_model.main(["chat_answer"]) == 1  # not confirmed
+    assert record_model.main(["gemini/chat_answer"]) == 1  # not confirmed
     monkeypatch.setattr("builtins.input", lambda _question: "yes")
     monkeypatch.setenv("CI", "true")
-    assert record_model.main(["chat_answer"]) == 1
+    assert record_model.main(["gemini/chat_answer"]) == 1
     assert recorder == []
