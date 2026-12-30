@@ -1,0 +1,17 @@
+"""Builds the model client that the settings ask for. Used by the API and by the worker."""
+
+import httpx
+
+from notes_api.claude_client import ClaudeModelClient
+from notes_api.model_client import TIMEOUT, StubModelClient
+from notes_api.model_settings import ClaudeSettings, ModelSettings
+from notes_api.prompts import Prompt
+
+
+def make_model_client(
+    settings: ModelSettings, prompt: Prompt
+) -> StubModelClient | ClaudeModelClient:
+    if isinstance(settings, ClaudeSettings):
+        return ClaudeModelClient(settings, prompt)
+    # The stub answers with fixed text, so it has no use for a prompt.
+    return StubModelClient(httpx.AsyncClient(base_url=settings.url, timeout=TIMEOUT))

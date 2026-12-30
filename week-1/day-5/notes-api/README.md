@@ -82,6 +82,19 @@ broke off, `>=` marks a lower bound. To check a key by hand (this costs money):
 Every call writes one `notes_api.usage` line with its outcome and token counts. A call that was stopped
 or failed has only an estimate, marked `~`.
 
+## Suggested tags and summaries
+With `AUTO_TAGGING=on` (the default is `off`), saving a new note or a changed title or body also queues a
+`tag_note` job. The worker sends the note's text to the model set up above and stores up to three suggested
+tags, a summary and the language in `note_ai`. The owner sees them as `ai` in `GET /notes/{id}`.
+
+**This sends the text of notes to the model's provider**, and every job costs money. Set the same variables
+for the API (which queues) and the worker (which calls the model).
+
+- The reply is checked by `tagging.py`. An invalid one goes back once with the reasons, then the job is `dead`.
+- An unreachable or busy model is tried again later, three times in all. A refused or cut-off answer is not.
+- Failures are logged and kept in `jobs.last_error`, without any note text. Saving a note never waits or fails.
+- Allowed tags: `FIXED_TAGS` in `tagging.py`, plus the author's 50 most used tags.
+
 ## The worker (emails and exports)
 Slow work does not happen inside a request. The API writes a **job** to the `jobs` table and answers;
 a separate process does the work. Start it in its own terminal, with the same `DATABASE_URL` and
@@ -227,6 +240,7 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/assistant.py` | relays one model reply to one browser: heartbeats, cancelling, usage |
 | `notes_api/model_client.py` | the `ModelClient` Protocol, the stub client, and what all clients share: timeouts, retries before the first event only |
 | `notes_api/claude_client.py` | Claude: the request, its events translated to our contract, the cost of each call |
+| `notes_api/tagging.py`, `model_factory.py` | suggested tags: the prompt's data, checking the reply, one repair; which client the settings ask for |
 | `notes_api/model_settings.py`, `prompts/` | which model and at what price; the prompts, one file per version |
 | `notes_api/stream_contract.py` | the events of a streamed answer (a copy of `week-3/day-2/stream_contract.py`) |
 | `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |

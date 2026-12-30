@@ -188,7 +188,7 @@ def test_get_one_returns_the_note_to_its_author(client: TestClient) -> None:
     note = create(client, me)
     response = client.get(f"/notes/{note['id']}", headers=me)
     assert response.status_code == 200
-    assert response.json() == note
+    assert response.json() == {**note, "ai": None}
 
 
 def test_get_one_requires_login(client: TestClient) -> None:

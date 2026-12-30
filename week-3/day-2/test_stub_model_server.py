@@ -8,7 +8,13 @@ import httpx
 import pytest
 import uvicorn
 from stream_contract import stream_event_adapter
-from stub_model_server import HOSTILE_REPLY, NORMAL_REPLY, Delays, create_app
+from stub_model_server import (
+    HOSTILE_REPLY,
+    NORMAL_REPLY,
+    TAGGING_REPLY,
+    Delays,
+    create_app,
+)
 
 FAST = Delays(token=0, slow_token=0.02, slow_start=0.3, stall=30, retry_after=1)
 
@@ -42,6 +48,12 @@ def events(client: httpx.Client, message: str) -> list:
 
 def text_of(found: list) -> str:
     return "".join(e.text for e in found if e.type == "text_delta")
+
+
+def test_a_tagging_prompt_gets_json(client):
+    found = events(client, "<note>{}</note>")
+    assert text_of(found) == TAGGING_REPLY
+    assert json.loads(TAGGING_REPLY)["tags"] == ["work"]
 
 
 def test_normal_reply(client):

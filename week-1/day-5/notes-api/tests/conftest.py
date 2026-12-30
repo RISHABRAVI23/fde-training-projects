@@ -46,7 +46,7 @@ from tests.helpers import (
 @pytest.fixture(autouse=True)
 def no_real_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """Settings left in the terminal must never let a test make a call that costs money."""
-    for name in ("MODEL_PROVIDER", "MODEL_URL", "ANTHROPIC_API_KEY"):
+    for name in ("MODEL_PROVIDER", "MODEL_URL", "ANTHROPIC_API_KEY", "AUTO_TAGGING"):
         monkeypatch.delenv(name, raising=False)
 
 

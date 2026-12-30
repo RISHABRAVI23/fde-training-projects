@@ -9,7 +9,7 @@ Values passed in are assumed to be validated already (schemas.py).
 
 import builtins
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -36,6 +36,7 @@ from notes_api.db import (
     AuditLogRow,
     ExportRow,
     JobRow,
+    NoteAiRow,
     NoteRow,
     NoteShareRow,
     NoteTagRow,
@@ -64,6 +65,7 @@ from notes_api.store import (
     IdentityTakenError,
     IdFactory,
     Note,
+    NoteAi,
     PasswordResetToken,
     Provider,
     RefreshToken,
@@ -360,11 +362,17 @@ class PgNoteStore:
         clock: Clock = utc_now,
         new_id: IdFactory = uuid.uuid7,
         new_audit_id: IdFactory = uuid.uuid7,  # separate: audit rows must not use up note ids
+        on_text_saved: Callable[[uuid.UUID, int], None] = lambda _id, _version: None,
     ) -> None:
+        """on_text_saved(note_id, version) runs just BEFORE the commit of a new note or a changed
+        title or body, so a job it enqueues is saved with the change or not at all. It is called
+        here and not by the service, because update() may roll back and start over: a job queued
+        before update() would be lost with the first attempt."""
         self._session = session
         self._clock = clock
         self._new_id = new_id
         self._new_audit_id = new_audit_id
+        self._on_text_saved = on_text_saved
 
     # ---------- writes ----------
 
@@ -421,6 +429,7 @@ class PgNoteStore:
         self._session.add(row)
         row.tag_links = self._links_for(list(tags))
         self._audit("create", row.id, actor_id or author_id, [], now)
+        self._on_text_saved(row.id, row.version)
         self._session.commit()
         return _note(row)
 
@@ -518,6 +527,8 @@ class PgNoteStore:
             # Safe as plain Python arithmetic: we hold the row lock and just checked the value.
             row.version += 1
             self._audit("update", note_id, actor_id, changed, now)
+            if "title" in changed or "body" in changed:
+                self._on_text_saved(note_id, row.version)
         self._session.commit()
         return _note(row)
 
@@ -903,6 +914,17 @@ class PgJobQueue:
             .values(locked_at=None, last_error=error[:MAX_ERROR_CHARS], **values)
         )
         self._session.commit()
+
+
+class PgNoteAiStore:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def get(self, note_id: uuid.UUID) -> NoteAi | None:
+        row = self._session.get(NoteAiRow, note_id)
+        if row is None:
+            return None
+        return NoteAi(row.text_hash, tuple(row.tags), row.summary, row.language)
 
 
 class PgExportStore:

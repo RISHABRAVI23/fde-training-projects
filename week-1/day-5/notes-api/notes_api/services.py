@@ -20,6 +20,8 @@ from notes_api.store import (
     ExportRepo,
     IdentityTakenError,
     Note,
+    NoteAi,
+    NoteAiRepo,
     NoteRepo,
     PasswordResetRepo,
     RefreshToken,
@@ -30,6 +32,7 @@ from notes_api.store import (
     UsernameTakenError,
     UserRepo,
 )
+from notes_api.tagging import text_hash
 from notes_api.throttle import AuthThrottle
 
 # A separate logger, so admin actions can be routed or kept apart from ordinary logs.
@@ -327,10 +330,17 @@ Check = Callable[[User, str, ShareRole | None], bool]
 class NoteService:
     """Every method that touches an existing note goes through _authorize (deny by default)."""
 
-    def __init__(self, notes: NoteRepo, users: UserRepo, jobs: JobQueue) -> None:
+    def __init__(
+        self,
+        notes: NoteRepo,
+        users: UserRepo,
+        jobs: JobQueue,
+        ai: NoteAiRepo | None = None,
+    ) -> None:
         self._notes = notes
         self._users = users
         self._jobs = jobs
+        self._ai = ai
 
     def create(self, user: User, *, title: str, body: str, tags: Iterable[str]) -> Note:
         return self._notes.create(
@@ -339,6 +349,19 @@ class NoteService:
 
     def get(self, note_id: uuid.UUID, user: User) -> Note:
         return self._authorize(note_id, user, permissions.can_read)
+
+    def suggestions(self, note: Note, user: User) -> NoteAi | None:
+        """What a model suggested for this note, or None if there is nothing for its current text.
+
+        The owner only: suggested tags are chosen from the owner's own tags, and those of their
+        other notes are nobody else's business.
+        """
+        if self._ai is None or not permissions.is_owner(user, note.author):
+            return None
+        found = self._ai.get(note.id)
+        if found is None or found.text_hash != text_hash(note.title, note.body):
+            return None
+        return found
 
     def update(
         self,

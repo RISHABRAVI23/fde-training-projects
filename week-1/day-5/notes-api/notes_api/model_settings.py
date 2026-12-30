@@ -2,6 +2,7 @@
 
 MODEL_PROVIDER=stub (the default)   MODEL_URL
 MODEL_PROVIDER=claude               ANTHROPIC_API_KEY, MODEL_NAME and the four MODEL_PRICE_* below
+AUTO_TAGGING=on                     also send every new or edited note to that model (default: off)
 
 Prices have no defaults on purpose: a forgotten price would quietly make every cost wrong.
 
@@ -90,6 +91,20 @@ def load_model_settings() -> ModelSettings | None:
             effort=effort,
         )
     raise RuntimeError("MODEL_PROVIDER must be stub or claude.")
+
+
+def load_tagging_settings() -> ModelSettings | None:
+    """The model for auto-tagging, or None when it is off. Off by default: it sends the text of
+    notes to another company, and costs money."""
+    switch = os.environ.get("AUTO_TAGGING") or "off"
+    if switch not in ("on", "off"):
+        raise RuntimeError("AUTO_TAGGING must be on or off.")
+    if switch == "off":
+        return None
+    settings = load_model_settings()
+    if settings is None:
+        raise RuntimeError("AUTO_TAGGING=on needs a model: see MODEL_PROVIDER.")
+    return settings
 
 
 def _required(name: str) -> str:

@@ -87,6 +87,16 @@ So only a note's owner can learn from a share route whether a username exists.
   - no note with that id, **or one the caller can't read** → `404 note_not_found`
   - id is not a valid UUID → `422 validation_error` (the same applies to PATCH and DELETE)
 
+The response is the note plus `ai`, what a model suggested for it:
+
+    "ai": {"tags": ["work"], "summary": "At most 40 words.", "language": "en"}
+
+- `ai` is `null` for everyone but the owner, while auto-tagging is off, and until a model has read the note's
+  current title and body (some seconds after a change, or never if the model gave no usable answer).
+- It may be wrong, and it is plain text, not HTML. `ai.tags` are suggestions: the note's own `tags` are never changed.
+- The `ETag` is the version of the note itself. `ai` can appear without the `ETag` changing.
+- `ai` appears only here, not in lists or in the answers to `POST` and `PATCH`.
+
 ### 2.3 List notes
 `GET /notes`
 - Header: `Authorization: Bearer <access token>` (required).

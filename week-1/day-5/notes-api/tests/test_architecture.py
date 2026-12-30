@@ -109,6 +109,8 @@ def test_router_does_not_import_storage(path: Path) -> None:
         "model_client.py",
         "claude_client.py",
         "model_settings.py",
+        "model_factory.py",
+        "tagging.py",
         "stream_contract.py",
         "google.py",  # httpx is allowed: it's an HTTP *client*, not the web framework
     ],

@@ -9,6 +9,7 @@ from notes_api.model_settings import (
     StubSettings,
     TokenCounts,
     load_model_settings,
+    load_tagging_settings,
 )
 
 CLAUDE = {
@@ -20,7 +21,7 @@ CLAUDE = {
     "MODEL_PRICE_CACHE_WRITE": "0.125",
     "MODEL_PRICE_CACHE_READ": "0.01",
 }
-OPTIONAL = ("MODEL_URL", "MODEL_MAX_TOKENS", "MODEL_EFFORT")
+OPTIONAL = ("AUTO_TAGGING", "MODEL_URL", "MODEL_MAX_TOKENS", "MODEL_EFFORT")
 
 
 @pytest.fixture(autouse=True)
@@ -95,3 +96,17 @@ def test_each_kind_of_token_has_its_own_price() -> None:
     million = 1_000_000
     assert prices.cost(TokenCounts(cache_write=million)) == Decimal("2.5")
     assert prices.cost(TokenCounts(cache_read=million)) == Decimal("0.2")
+
+
+def test_tagging_is_off_unless_switched_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    use(monkeypatch, {"MODEL_URL": "http://stub"})
+    assert load_tagging_settings() is None
+    monkeypatch.setenv("AUTO_TAGGING", "on")
+    assert load_tagging_settings() == StubSettings("http://stub")
+
+
+@pytest.mark.parametrize("value", ["on", "yes"])  # on without a model; not on or off
+def test_bad_tagging_settings(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_TAGGING", value)
+    with pytest.raises(RuntimeError, match="AUTO_TAGGING"):
+        load_tagging_settings()

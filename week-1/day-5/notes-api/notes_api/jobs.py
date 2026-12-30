@@ -28,6 +28,7 @@ RETRY_CAP = timedelta(minutes=10)
 SEND_SHARE_EMAIL = "send_share_email"
 SEND_RESET_EMAIL = "send_reset_email"
 BUILD_EXPORT = "build_export"
+TAG_NOTE = "tag_note"
 CLEANUP_TOKENS = "cleanup_tokens"
 CLEANUP_JOBS = "cleanup_jobs"
 MAINTAIN_AUDIT_LOG = "maintain_audit_log"

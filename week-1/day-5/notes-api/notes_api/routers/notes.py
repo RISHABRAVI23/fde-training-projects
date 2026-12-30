@@ -10,7 +10,9 @@ from notes_api.deps import authed_body_of, current_user, get_note_service
 from notes_api.errors import APIError
 from notes_api.routers.openapi import json_body_docs
 from notes_api.schemas import (
+    NoteAiOut,
     NoteCreate,
+    NoteDetail,
     NoteList,
     NoteListItem,
     NoteOut,
@@ -112,13 +114,21 @@ def list_notes(
     )
 
 
-@router.get("/notes/{note_id}", response_model=NoteOut)
+@router.get("/notes/{note_id}", response_model=NoteDetail)
 def get_note(
     note_id: uuid.UUID, user: CurrentUser, notes: Notes, response: Response
-) -> NoteOut:
+) -> NoteDetail:
     note = notes.get(note_id, user)
-    response.headers["ETag"] = _etag(note)
-    return _out(note)
+    found = notes.suggestions(note, user)
+    ai = None
+    if found is not None:
+        ai = NoteAiOut(
+            tags=list(found.tags), summary=found.summary, language=found.language
+        )
+    response.headers["ETag"] = _etag(
+        note
+    )  # the note's version: `ai` does not change it
+    return NoteDetail(**_out(note).model_dump(), ai=ai)
 
 
 @router.patch(
