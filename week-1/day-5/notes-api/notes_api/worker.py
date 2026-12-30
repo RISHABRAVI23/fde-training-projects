@@ -32,12 +32,16 @@ from notes_api.job_handlers import (
     email_handlers,
     export_handlers,
     maintenance_handlers,
+    tagging_handlers,
 )
 from notes_api.jobs import Handler, Job, JobQueue, PermanentJobError, retry_delay
 from notes_api.mailer import mailer_from_env
 from notes_api.maintenance import audit_retention_from_env
+from notes_api.model_settings import load_tagging_settings
+from notes_api.prompts import load_prompt
 from notes_api.security import now
 from notes_api.store_pg import PgJobQueue
+from notes_api.tagging import TAGGING_PROMPT, ModelTagger
 
 log = logging.getLogger("notes_api.worker")
 
@@ -49,9 +53,12 @@ SessionFactory = Callable[[], Session]  # what sessionmaker(...) is
 
 def default_handlers(session: Session) -> Mapping[str, Handler]:
     """Every kind of job this worker knows how to run."""
+    model = load_tagging_settings()
+    tagger = ModelTagger(model, load_prompt(TAGGING_PROMPT)) if model else None
     return {
         **email_handlers(session, mailer_from_env(), now),
         **export_handlers(session, export_dir(), now),
+        **tagging_handlers(session, tagger, now),
         **maintenance_handlers(session, now, audit_retention_from_env()),
     }
 
@@ -211,6 +218,7 @@ async def main() -> None:
     export_dir()  # likewise for EXPORT_DIR (and it creates the folder)
     mailer_from_env()  # and for a bad MAIL_PORT
     audit_retention_from_env()  # and for a bad AUDIT_RETENTION_MONTHS
+    load_tagging_settings()  # and for tagging without a model
 
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()

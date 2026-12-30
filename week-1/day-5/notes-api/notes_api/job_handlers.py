@@ -9,19 +9,24 @@ an email always reflects what is true NOW (an unshared note is not announced).
 import logging
 import smtplib
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Protocol
 
-from sqlalchemy import update
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from notes_api.audit_log import drop_old_audit_partitions, ensure_audit_partitions
 from notes_api.db import (
     ExportRow,
     JobRow,
+    NoteAiRow,
     NoteRow,
     NoteShareRow,
+    NoteTagRow,
     PasswordResetTokenRow,
+    TagRow,
     UserRow,
 )
 from notes_api.exports import (
@@ -36,6 +41,7 @@ from notes_api.jobs import (
     MAINTAIN_AUDIT_LOG,
     SEND_RESET_EMAIL,
     SEND_SHARE_EMAIL,
+    TAG_NOTE,
     Handler,
     Job,
     PermanentJobError,
@@ -46,10 +52,20 @@ from notes_api.maintenance import (
     delete_expired_tokens,
     purge_finished_jobs,
 )
+from notes_api.model_client import ModelError
 from notes_api.store import Clock
 from notes_api.store_pg import PgExportStore, PgNoteStore
+from notes_api.tagging import (
+    FIXED_TAGS,
+    InvalidModelOutput,
+    NoteTags,
+    UnusableReply,
+    text_hash,
+)
 
 log = logging.getLogger("notes_api.job_handlers")
+
+MAX_OWN_TAGS = 50  # every allowed tag is sent, and paid for, with every note
 
 
 def _deliver(send: Callable[[], None]) -> None:
@@ -149,6 +165,93 @@ def export_handlers(
         PgExportStore(session).mark_finished(export_id, at=clock())
 
     return {BUILD_EXPORT: build_export}
+
+
+class Tagger(Protocol):
+    """What tagging.ModelTagger does. Tests pass a fake one."""
+
+    @property
+    def model(self) -> str: ...
+    @property
+    def prompt_version(self) -> str: ...
+    def tag(self, title: str, body: str, allowed: Sequence[str]) -> NoteTags: ...
+
+
+def tagging_handlers(
+    session: Session, tagger: Tagger | None, clock: Clock
+) -> Mapping[str, Handler]:
+    """Ask a model for a note's tags, summary and language. tagger=None: tagging is switched off."""
+
+    def tag_note(job: Job) -> None:
+        if tagger is None:
+            log.info("job %s: tagging is off, nothing was sent to a model", job.id)
+            return
+        note_id = uuid.UUID(job.payload["note_id"])
+        note = session.get(NoteRow, note_id)
+        if note is None:
+            log.info("job %s: the note no longer exists", job.id)
+            return
+        title, body = note.title, note.body
+        wanted = text_hash(title, body)
+        known = session.get(NoteAiRow, note_id)
+        if known is not None and known.text_hash == wanted:
+            # a repeated job, or several quick edits: an earlier job already read this text
+            log.info("job %s: this text was already tagged", job.id)
+            return
+        allowed = _allowed_tags(session, note.author_id)
+        session.rollback()  # nothing to save: do not hold a transaction open while we wait
+
+        try:
+            result = tagger.tag(title, body, allowed)
+        except (InvalidModelOutput, UnusableReply) as exc:
+            raise PermanentJobError(f"no usable answer: {exc}") from exc
+        except ModelError as exc:
+            if exc.retryable:
+                raise
+            raise PermanentJobError(f"the model refused the call: {exc.code}") from exc
+
+        # Lock the note, so it cannot change between this check and the commit.
+        now_stored = session.execute(
+            select(NoteRow.title, NoteRow.body)
+            .where(NoteRow.id == note_id)
+            .with_for_update()
+        ).one_or_none()
+        if now_stored is None or text_hash(*now_stored) != wanted:
+            session.rollback()
+            # an edit has queued its own job, so nothing is lost
+            log.info("job %s: the note changed meanwhile, answer dropped", job.id)
+            return
+        values = {
+            "text_hash": wanted,
+            "tags": result.tags,
+            "summary": result.summary,
+            "language": result.language,
+            "model": tagger.model,
+            "prompt_version": tagger.prompt_version,
+            "created_at": clock(),
+        }
+        session.execute(
+            insert(NoteAiRow)
+            .values(note_id=note_id, **values)
+            .on_conflict_do_update(index_elements=["note_id"], set_=values)
+        )
+        session.commit()
+
+    return {TAG_NOTE: tag_note}
+
+
+def _allowed_tags(session: Session, author_id: uuid.UUID) -> list[str]:
+    """The fixed tags, then the author's own most used ones. Never another user's."""
+    own = session.scalars(
+        select(TagRow.name)
+        .join(NoteTagRow, NoteTagRow.tag_id == TagRow.id)
+        .join(NoteRow, NoteRow.id == NoteTagRow.note_id)
+        .where(NoteRow.author_id == author_id)
+        .group_by(TagRow.name)
+        .order_by(func.count().desc(), TagRow.name)
+        .limit(MAX_OWN_TAGS)
+    )
+    return list(dict.fromkeys([*FIXED_TAGS, *own]))
 
 
 def maintenance_handlers(

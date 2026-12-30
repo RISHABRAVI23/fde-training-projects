@@ -1,0 +1,26 @@
+{
+  "recorded_on": "2026-12-30",
+  "exchanges": [
+    {
+      "fingerprint": "7e95794431428bdad21652a91385f563f090a37d2936aef4915bb88826e2fcd0",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "request-id": "scrubbed"
+      },
+      "body": [
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"{\\\"tags\\\": [\\\"\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 401, \"candidatesTokenCount\": 4, \"totalTokenCount\": 405, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 401}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"travel\\\"], \\\"summary\\\": \\\"Plans for a trip to Lisbon, including booking flights before\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 401, \"candidatesTokenCount\": 21, \"totalTokenCount\": 422, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 401}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" Friday, asking about late check-in at the hotel, and comparing train prices to Porto.\\\", \\\"language\\\": \\\"en\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 401, \"candidatesTokenCount\": 45, \"totalTokenCount\": 446, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 401}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\\\"}\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 401, \"candidatesTokenCount\": 46, \"totalTokenCount\": 447, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 401}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\", \"thoughtSignature\": \"scrubbed\"}], \"role\": \"model\"}, \"finishReason\": \"STOP\", \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 401, \"candidatesTokenCount\": 46, \"totalTokenCount\": 447, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 401}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        ""
+      ]
+    }
+  ]
+}

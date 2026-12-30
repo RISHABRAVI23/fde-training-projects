@@ -1,0 +1,16 @@
+{
+  "recorded_on": "2026-12-30",
+  "exchanges": [
+    {
+      "fingerprint": "033f380a16c9df99842f7988150b989a7f9e94f66bbe99be77943f37d06518e5",
+      "status": 401,
+      "headers": {
+        "content-type": "application/json",
+        "request-id": "scrubbed"
+      },
+      "body": [
+        "{\"type\": \"error\", \"error\": {\"type\": \"authentication_error\", \"message\": \"scrubbed\"}, \"request_id\": \"scrubbed\"}"
+      ]
+    }
+  ]
+}

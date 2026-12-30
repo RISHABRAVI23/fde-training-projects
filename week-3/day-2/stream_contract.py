@@ -52,6 +52,8 @@ class MessageEnd(ContractModel):
     type: Literal["message_end"] = "message_end"
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
+    # The stream worked, but the ANSWER may still be cut short (max_tokens) or declined (refusal).
+    stop_reason: Literal["end_turn", "max_tokens", "refusal", "other"] = "end_turn"
 
 
 StreamEvent = Annotated[

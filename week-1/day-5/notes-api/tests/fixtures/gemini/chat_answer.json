@@ -1,0 +1,26 @@
+{
+  "recorded_on": "2026-12-30",
+  "exchanges": [
+    {
+      "fingerprint": "b2fc93a524e9b1ce83a13e362800687d875e8033ca7e77f6603c89b34b43d8b2",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "request-id": "scrubbed"
+      },
+      "body": [
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"A token is a\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 109, \"candidatesTokenCount\": 4, \"totalTokenCount\": 113, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 109}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" chunk of text—ranging from a character to a word—that a language model uses to process and\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 109, \"candidatesTokenCount\": 24, \"totalTokenCount\": 133, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 109}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" generate\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 109, \"candidatesTokenCount\": 25, \"totalTokenCount\": 134, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 109}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" language.\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 109, \"candidatesTokenCount\": 27, \"totalTokenCount\": 136, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 109}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\", \"thoughtSignature\": \"scrubbed\"}], \"role\": \"model\"}, \"finishReason\": \"STOP\", \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 109, \"candidatesTokenCount\": 27, \"totalTokenCount\": 136, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 109}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        ""
+      ]
+    }
+  ]
+}

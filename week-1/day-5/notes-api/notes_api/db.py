@@ -67,6 +67,8 @@ def make_engine(url: str | None = None, *, echo: bool | None = None) -> Engine:
         echo=echo,
         pool_size=POOL_SIZE,
         connect_args={"connect_timeout": 5},
+        # Database errors are logged. Without this they quote the values, such as the text of a note.
+        hide_parameters=True,
     )
 
 
@@ -368,6 +370,25 @@ class JobRow(Base):
     last_error: Mapped[str | None]
     created_at: Mapped[datetime]
     finished_at: Mapped[datetime | None]
+
+
+class NoteAiRow(Base):
+    """What a model suggested for a note. Kept apart from the note: it never changes the user's own
+    tags, and saving it does not raise notes.version (which would refuse an edit in progress)."""
+
+    __tablename__ = "note_ai"
+
+    note_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Which title and body this was made from (tagging.text_hash). No match = out of date.
+    text_hash: Mapped[str]
+    tags: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    summary: Mapped[str]
+    language: Mapped[str]
+    model: Mapped[str]
+    prompt_version: Mapped[str]
+    created_at: Mapped[datetime]
 
 
 class ExportRow(Base):

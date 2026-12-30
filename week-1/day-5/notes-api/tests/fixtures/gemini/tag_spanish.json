@@ -1,0 +1,24 @@
+{
+  "recorded_on": "2026-12-30",
+  "exchanges": [
+    {
+      "fingerprint": "fe45a32ac0fb6d5aaa33f3c93ddf3904bfd8dbb02ac1f78dc92fefc61db8a7fb",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "request-id": "scrubbed"
+      },
+      "body": [
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"{\\\"tags\\\": [\\\"\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 404, \"candidatesTokenCount\": 4, \"totalTokenCount\": 408, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 404}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"work\\\", \\\"finance\\\"], \\\"summary\\\": \\\"Preparar el informe trimestral de\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 404, \"candidatesTokenCount\": 21, \"totalTokenCount\": 425, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 404}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" ventas para enviarlo al equipo antes de la reunión y revisar el presupuesto del nuevo proyecto.\\\", \\\"language\\\": \\\"es\\\"}\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 404, \"candidatesTokenCount\": 45, \"totalTokenCount\": 449, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 404}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\", \"thoughtSignature\": \"scrubbed\"}], \"role\": \"model\"}, \"finishReason\": \"STOP\", \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 404, \"candidatesTokenCount\": 45, \"totalTokenCount\": 449, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 404}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        ""
+      ]
+    }
+  ]
+}

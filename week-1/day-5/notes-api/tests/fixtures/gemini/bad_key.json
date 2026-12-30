@@ -1,0 +1,16 @@
+{
+  "recorded_on": "2026-12-30",
+  "exchanges": [
+    {
+      "fingerprint": "4e267ff8f195468bee35435c5af8192f3a978dca7f4982e85011c3f9cba2ed9f",
+      "status": 400,
+      "headers": {
+        "content-type": "text/event-stream",
+        "request-id": "scrubbed"
+      },
+      "body": [
+        "{\"error\": {\"code\": 400, \"message\": \"scrubbed\", \"status\": \"INVALID_ARGUMENT\", \"details\": [{\"@type\": \"scrubbed\", \"reason\": \"API_KEY_INVALID\", \"domain\": \"scrubbed\", \"metadata\": {\"service\": \"scrubbed\"}}, {\"@type\": \"scrubbed\", \"locale\": \"scrubbed\", \"message\": \"scrubbed\"}]}}"
+      ]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const event = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
 const hel = event({ type: "text_delta", text: "Hel" });
-const end = event({ type: "message_end", input_tokens: 1, output_tokens: 1 });
+const end = event({ type: "message_end", input_tokens: 1, output_tokens: 1, stop_reason: "end_turn" });
 
 /** Runs streamChat against a pretend server and returns the reply the user would see. */
 async function ask(fetchImpl: typeof fetch, controller = new AbortController()) {

@@ -1,8 +1,9 @@
 """Shared fixtures: every test gets an EMPTY notes_test database (tables truncated first), so no state leaks between tests."""
 
+import socket
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import pytest
 from fastapi import Depends
@@ -41,6 +42,55 @@ from tests.helpers import (
     RecordingMailer,
     ticking_clock,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_real_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings left in the terminal must never let a test make a call that costs money."""
+    for name in (
+        "MODEL_PROVIDER",
+        "MODEL_URL",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "AUTO_TAGGING",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+class NetworkBlocked(RuntimeError):
+    """Not an OSError: the app would treat that as "the provider is down" and carry on."""
+
+
+@pytest.fixture(autouse=True)
+def blocked_hosts(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """No test may leave this computer (Postgres and Redis run on it). The test fails even if the
+    code under test swallowed the error.
+
+    Covers every host name, and plain sockets to an IP address. Not covered: C libraries such as
+    Postgres's own, and on Windows asyncio connections to a bare IP address.
+    """
+    blocked: list[str] = []
+    real_lookup, real_connect = socket.getaddrinfo, socket.socket.connect
+
+    def check(host: object) -> None:
+        name = host.decode() if isinstance(host, bytes) else host
+        if name not in (None, "", "localhost", "127.0.0.1", "::1"):
+            blocked.append(str(name))
+            raise NetworkBlocked(f"a test tried to reach {name}")
+
+    def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+        check(host)
+        return real_lookup(host, *args, **kwargs)
+
+    def connect(self: socket.socket, address: Any) -> None:
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            check(address[0])
+        real_connect(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    yield blocked
+    assert not blocked, f"a test tried to reach {blocked}"
 
 
 @pytest.fixture(scope="session")

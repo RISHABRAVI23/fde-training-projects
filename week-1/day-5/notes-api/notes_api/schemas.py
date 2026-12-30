@@ -155,6 +155,20 @@ class NoteOut(BaseModel):
     updated_at: Timestamp
 
 
+class NoteAiOut(BaseModel):
+    """Written by a model: it may be wrong. PLAIN TEXT, not HTML."""
+
+    tags: list[str]
+    summary: str
+    language: str
+
+
+class NoteDetail(NoteOut):
+    """One note. `ai` is null for anyone but the owner, and until a model has read this text."""
+
+    ai: NoteAiOut | None
+
+
 class NoteListItem(NoteOut):
     """A note in a list. With ?q= it also has `snippet`: an excerpt with the matched words wrapped
     in « ». PLAIN TEXT, not HTML: show it as text (or escape it first, then style the « »).

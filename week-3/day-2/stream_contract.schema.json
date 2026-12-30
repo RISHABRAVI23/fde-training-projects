@@ -17,12 +17,24 @@
           "minimum": 0,
           "title": "Output Tokens",
           "type": "integer"
+        },
+        "stop_reason": {
+          "default": "end_turn",
+          "enum": [
+            "end_turn",
+            "max_tokens",
+            "refusal",
+            "other"
+          ],
+          "title": "Stop Reason",
+          "type": "string"
         }
       },
       "required": [
         "type",
         "input_tokens",
-        "output_tokens"
+        "output_tokens",
+        "stop_reason"
       ],
       "title": "MessageEnd",
       "type": "object"

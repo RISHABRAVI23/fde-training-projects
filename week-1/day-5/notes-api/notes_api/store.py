@@ -60,6 +60,16 @@ class Note:
 
 
 @dataclass(frozen=True)
+class NoteAi:
+    """What a model suggested for a note, and which text it read (tagging.text_hash)."""
+
+    text_hash: str
+    tags: tuple[str, ...]
+    summary: str
+    language: str
+
+
+@dataclass(frozen=True)
 class Share:
     """A note shared with one user (the owner is never listed: ownership is Note.author)."""
 
@@ -271,6 +281,10 @@ class NoteRepo(Protocol):
     def list_shares(self, note_id: uuid.UUID) -> builtins.list[Share]:
         """The note's shares, by username A-Z."""
         ...
+
+
+class NoteAiRepo(Protocol):
+    def get(self, note_id: uuid.UUID) -> NoteAi | None: ...
 
 
 class UserStore:

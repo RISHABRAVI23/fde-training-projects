@@ -31,6 +31,7 @@ export const messageEnd = z.object({
   type: z.literal("message_end"),
   input_tokens: z.int().min(0),
   output_tokens: z.int().min(0),
+  stop_reason: z.enum(["end_turn", "max_tokens", "refusal", "other"]),
 });
 
 export const streamEvent = z.discriminatedUnion("type", [

@@ -52,6 +52,11 @@ Read more in the [Python docs](https://docs.python.org/3/).
 नमस्ते दुनिया
 """
 
+# The Notes API's worker asks for a note's tags with a prompt that has a <note> section.
+TAGGING_REPLY = (
+    '{"tags": ["work"], "summary": "A summary from the stub.", "language": "en"}'
+)
+
 HOSTILE_REPLY = """Before <b>bold?</b> <img src=x onerror="document.title='HACKED'">
 
 <script>document.title = 'HACKED'</script>
@@ -91,7 +96,13 @@ def to_sse(event: BaseModel) -> str:
 async def reply_events(
     message: str, fault: str | None, delays: Delays
 ) -> AsyncIterator[BaseModel]:
-    tokens = split_tokens(HOSTILE_REPLY if fault == "!hostile" else NORMAL_REPLY)
+    if fault == "!hostile":
+        text = HOSTILE_REPLY
+    elif "<note>" in message:
+        text = TAGGING_REPLY
+    else:
+        text = NORMAL_REPLY
+    tokens = split_tokens(text)
     halfway = len(tokens) // 2
 
     yield MessageStart(message_id=uuid.uuid4().hex)

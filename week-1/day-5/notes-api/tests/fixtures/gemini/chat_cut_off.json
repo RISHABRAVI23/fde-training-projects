@@ -1,0 +1,24 @@
+{
+  "recorded_on": "2026-12-30",
+  "exchanges": [
+    {
+      "fingerprint": "701670b77b624f557b832c27b7f311e83bff132047bbad50d9ea45f28dd33e99",
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream",
+        "request-id": "scrubbed"
+      },
+      "body": [
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"Tides are mainly\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 104, \"candidatesTokenCount\": 4, \"totalTokenCount\": 108, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 104}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" caused by the gravitational pull\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 104, \"candidatesTokenCount\": 9, \"totalTokenCount\": 113, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 104}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \" of the Moon and, to a lesser extent, the Sun, interacting with\"}], \"role\": \"model\"}, \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 104, \"candidatesTokenCount\": 24, \"totalTokenCount\": 128, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 104}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        "data: {\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"\", \"thoughtSignature\": \"scrubbed\"}], \"role\": \"model\"}, \"finishReason\": \"MAX_TOKENS\", \"index\": 0}], \"usageMetadata\": {\"promptTokenCount\": 104, \"candidatesTokenCount\": 24, \"totalTokenCount\": 128, \"promptTokensDetails\": [{\"modality\": \"scrubbed\", \"tokenCount\": 104}], \"serviceTier\": \"scrubbed\"}, \"modelVersion\": \"gemini-3.5-flash-lite\", \"responseId\": \"scrubbed\"}\r",
+        "\r",
+        ""
+      ]
+    }
+  ]
+}

@@ -60,12 +60,41 @@ curl -s "http://127.0.0.1:8000/notes?tag=home" -H "Authorization: Bearer $TOKEN"
 Every `/notes` route needs the token: notes are private to their owner and the users they're shared with.
 
 ## The assistant
-`POST /assistant/chat` streams an answer from a model server. Set `MODEL_URL` to its address; without it
-the route answers 503 and everything else works. How to run it with the stub model and the chat page:
-`week-3/day-2/chat-ui/README.md`. The containers do not set `MODEL_URL` yet.
+`POST /assistant/chat` streams an answer from a model. Without one the route answers 503 and everything
+else works. How to run it with the stub model and the chat page: `week-3/day-2/chat-ui/README.md`. The
+containers do not set any of these variables yet.
+
+| Variable | Meaning |
+|---|---|
+| `MODEL_PROVIDER` | `stub` (the default), `claude` or `gemini` |
+| `MODEL_URL` | stub: its address |
+| `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | the key of the provider you chose. Never commit it |
+| `MODEL_NAME` | such as `claude-haiku-5-5` or `gemini-3.5-flash-lite` |
+| `MODEL_PRICE_INPUT`, `MODEL_PRICE_OUTPUT`, `MODEL_PRICE_CACHE_WRITE`, `MODEL_PRICE_CACHE_READ` | dollars per million tokens, from the provider's price page. Gemini does not use `CACHE_WRITE` |
+| `MODEL_MAX_TOKENS` | optional: the most one reply may use, thinking included (4096) |
+| `MODEL_EFFORT` | optional: claude `low` (the default) to `max`, gemini `minimal` to `xhigh` (not every model has all). More effort means more thinking, cost and waiting |
+
+With `claude` or `gemini`, a missing value stops the app at startup. Every request writes one `model_call`
+line: model, prompt version, tokens, cost, time to first text, and the provider's id for it. After a call that
+broke off, `>=` marks a lower bound. To check a key by hand (this costs money):
+`python -m scripts.try_model "What is a token?"`
 
 Every call writes one `notes_api.usage` line with its outcome and token counts. A call that was stopped
 or failed has only an estimate, marked `~`.
+
+## Suggested tags and summaries
+With `AUTO_TAGGING=on` (the default is `off`), saving a new note or a changed title or body also queues a
+`tag_note` job. The worker sends the note's text to the model set up above and stores up to three suggested
+tags, a summary and the language in `note_ai`. The owner sees them as `ai` in `GET /notes/{id}`.
+
+**This sends the text of notes to the model's provider**, and every job costs money. On Gemini's free tier
+it costs nothing, but Google uses the content to improve its products: use invented notes only. Set the same variables
+for the API (which queues) and the worker (which calls the model).
+
+- The reply is checked by `tagging.py`. An invalid one goes back once with the reasons, then the job is `dead`.
+- An unreachable or busy model is tried again later, three times in all. A refused or cut-off answer is not.
+- Failures are logged and kept in `jobs.last_error`, without any note text. Saving a note never waits or fails.
+- Allowed tags: `FIXED_TAGS` in `tagging.py`, plus the author's 50 most used tags.
 
 ## The worker (emails and exports)
 Slow work does not happen inside a request. The API writes a **job** to the `jobs` table and answers;
@@ -172,6 +201,22 @@ Needs Postgres and Redis running. Tests empty Redis database 15 (`TEST_REDIS_URL
  Tests use the **`notes_test`** database (override with `TEST_DATABASE_URL`)
 and empty every table before each test; they never touch `notes`.
 
+A test that tries to reach another computer fails (`blocked_hosts` in `tests/conftest.py`).
+
+### Recorded model replies
+`tests/test_recordings.py` replays real replies saved in `tests/fixtures/`: free and offline. A test
+whose reply is not recorded yet is **skipped**, with the command that records it.
+```
+python -m scripts.record_model gemini/bad_key   # free, needs no key
+python -m scripts.record_model gemini           # all Gemini cases: needs GEMINI_API_KEY, asks first
+```
+- After changing a prompt, the model or the token limit, the replay fails with "record it again". That is meant:
+  an old answer proves nothing about a new question.
+- Only an allowed list of fields is saved: no key, ids, headers or request text. The reply's own text is
+  saved, so **record invented notes only** (they are in `tests/recordings.py`), and read a file before
+  committing it.
+- A replay tests our code, not the model: it cannot notice that a model now answers differently.
+
 ## Secret scanning
 - **Before each commit:** the gitleaks pre-commit hook blocks a commit that contains a secret.
 - **On every pull request:** the CI `secrets` job scans the repo's **full** git history.
@@ -210,7 +255,11 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/rate_limit.py`, `token_bucket.lua` | the per-user request limit |
 | `notes_api/google.py` | sign in with Google: the PKCE authorization-code flow and every ID-token check; no FastAPI |
 | `notes_api/assistant.py` | relays one model reply to one browser: heartbeats, cancelling, usage |
-| `notes_api/model_client.py` | the `ModelClient` Protocol and the stub client: timeouts, retries before the first event only |
+| `notes_api/model_client.py` | the `ModelClient` Protocol, the stub client, and what all clients share: timeouts, retries before the first event only |
+| `notes_api/metered_client.py` | what paid providers share: retries, and one record per call with its cost |
+| `notes_api/claude_client.py`, `gemini_client.py` | per provider: the request, and its events translated to our contract |
+| `notes_api/tagging.py`, `model_factory.py` | suggested tags: the prompt's data, checking the reply, one repair; which client the settings ask for |
+| `notes_api/model_settings.py`, `prompts/` | which model and at what price; the prompts, one file per version |
 | `notes_api/stream_contract.py` | the events of a streamed answer (a copy of `week-3/day-2/stream_contract.py`) |
 | `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |

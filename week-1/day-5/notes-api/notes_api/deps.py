@@ -7,11 +7,11 @@ means validation can only happen after authentication succeeded.
 """
 
 import os
+import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from functools import cache
 from typing import Annotated, TypeVar
 
-import httpx
 from fastapi import Depends, Header, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
@@ -29,8 +29,16 @@ from notes_api.google import (
     load_google_settings,
     make_google_client,
 )
-from notes_api.jobs import JobQueue
-from notes_api.model_client import TIMEOUT, ModelClient, StubModelClient
+from notes_api.jobs import TAG_NOTE, JobQueue
+from notes_api.metered_client import MeteredModelClient
+from notes_api.model_client import ModelClient, StubModelClient
+from notes_api.model_factory import make_model_client
+from notes_api.model_settings import (
+    ModelSettings,
+    load_model_settings,
+    load_tagging_settings,
+)
+from notes_api.prompts import load_prompt
 from notes_api.rate_limit import RateLimiter, rate_limiter_from_env
 from notes_api.redis_client import make_redis
 from notes_api.redis_throttle import redis_auth_throttle
@@ -39,6 +47,7 @@ from notes_api.services import AuthService, ExportService, NoteService
 from notes_api.store import (
     Clock,
     ExportRepo,
+    NoteAiRepo,
     NoteRepo,
     PasswordResetRepo,
     RefreshTokenRepo,
@@ -48,6 +57,7 @@ from notes_api.store import (
 from notes_api.store_pg import (
     PgExportStore,
     PgJobQueue,
+    PgNoteAiStore,
     PgNoteStore,
     PgPasswordResetStore,
     PgRefreshTokenStore,
@@ -56,6 +66,7 @@ from notes_api.store_pg import (
 from notes_api.throttle import AuthThrottle
 
 MAX_BODY_BYTES = 4096
+ASSISTANT_PROMPT = "assistant_v1"
 
 Model = TypeVar("Model", bound=BaseModel)
 
@@ -110,7 +121,10 @@ def get_note_store(
     session: Annotated[Session, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
 ) -> NoteRepo:
-    store = PgNoteStore(session)
+    if load_tagging_settings() is None:
+        store = PgNoteStore(session)
+    else:
+        store = PgNoteStore(session, on_text_saved=tag_later(PgJobQueue(session)))
     # NOTE_CACHE=off skips the cache, so a load test can compare with and without it
     if os.environ.get("NOTE_CACHE") == "off":
         return store
@@ -123,12 +137,31 @@ def get_job_queue(session: Annotated[Session, Depends(get_session)]) -> JobQueue
     return PgJobQueue(session)
 
 
+def tag_later(jobs: JobQueue) -> Callable[[uuid.UUID, int], None]:
+    """Queue the tagging of a note. The caller's commit saves the job together with the note."""
+
+    def enqueue(note_id: uuid.UUID, version: int) -> None:
+        jobs.enqueue(
+            kind=TAG_NOTE,
+            payload={"note_id": str(note_id)},
+            idempotency_key=f"tag-note:{note_id}:{version}",
+            max_attempts=3,  # each attempt may cost money
+        )
+
+    return enqueue
+
+
+def get_note_ai_store(session: Annotated[Session, Depends(get_session)]) -> NoteAiRepo:
+    return PgNoteAiStore(session)
+
+
 def get_note_service(
     notes: Annotated[NoteRepo, Depends(get_note_store)],
     users: Annotated[UserRepo, Depends(get_user_store)],
     jobs: Annotated[JobQueue, Depends(get_job_queue)],
+    ai: Annotated[NoteAiRepo, Depends(get_note_ai_store)],
 ) -> NoteService:
-    return NoteService(notes, users, jobs)
+    return NoteService(notes, users, jobs, ai)
 
 
 def get_export_store(session: Annotated[Session, Depends(get_session)]) -> ExportRepo:
@@ -279,24 +312,24 @@ def current_user_no_session(
 
 
 @cache  # one client (and connection pool) per process; main.py closes it at shutdown
-def _model_client_for(url: str) -> StubModelClient:
-    return StubModelClient(httpx.AsyncClient(base_url=url, timeout=TIMEOUT))
+def _model_client_for(settings: ModelSettings) -> StubModelClient | MeteredModelClient:
+    return make_model_client(settings, load_prompt(ASSISTANT_PROMPT))
 
 
 def get_model_client() -> ModelClient:
-    """MODEL_URL is optional: without it the rest of the app works and the assistant says 503."""
-    url = os.environ.get("MODEL_URL")
-    if not url:
+    """A model is optional: without one the rest of the app works and the assistant says 503."""
+    settings = load_model_settings()
+    if settings is None:
         raise APIError(
             503, "assistant_unavailable", "The assistant is not set up here."
         )
-    return _model_client_for(url)
+    return _model_client_for(settings)
 
 
 async def close_model_client() -> None:
-    url = os.environ.get("MODEL_URL")
-    if url and _model_client_for.cache_info().currsize:
-        await _model_client_for(url).aclose()
+    settings = load_model_settings()
+    if settings and _model_client_for.cache_info().currsize:
+        await _model_client_for(settings).aclose()
         _model_client_for.cache_clear()
 
 
