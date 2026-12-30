@@ -26,6 +26,7 @@ export type AssistantMessage = {
   status: "waiting" | "streaming" | "done" | "stopped" | "failed";
   failure: Failure | null;
   usage: { inputTokens: number; outputTokens: number } | null;
+  stopReason: Extract<StreamEvent, { type: "message_end" }>["stop_reason"] | null;
 };
 
 export type ChatMessage = UserMessage | AssistantMessage;
@@ -54,6 +55,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           status: "waiting",
           failure: null,
           usage: null,
+          stopReason: null,
         },
       ],
     };
@@ -132,6 +134,7 @@ function applyEvent(reply: AssistantMessage, event: StreamEvent): AssistantMessa
         ...reply,
         status: "done",
         usage: { inputTokens: event.input_tokens, outputTokens: event.output_tokens },
+        stopReason: event.stop_reason,
       };
   }
 }

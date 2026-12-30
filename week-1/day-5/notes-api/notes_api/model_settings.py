@@ -1,0 +1,116 @@
+"""Which model the assistant uses, and what it costs. Read from environment variables.
+
+MODEL_PROVIDER=stub (the default)   MODEL_URL
+MODEL_PROVIDER=claude               ANTHROPIC_API_KEY, MODEL_NAME and the four MODEL_PRICE_* below
+
+Prices have no defaults on purpose: a forgotten price would quietly make every cost wrong.
+
+No web framework or storage imports here.
+"""
+
+import os
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+DEFAULT_EFFORT = "low"
+DEFAULT_MAX_TOKENS = 4096
+MILLION = Decimal(1_000_000)
+
+
+@dataclass(frozen=True)
+class TokenCounts:
+    """Claude reports cached tokens apart from input_tokens, and each kind has its own price."""
+
+    input: int = 0  # neither written to nor read from the cache
+    cache_write: int = 0
+    cache_read: int = 0
+    output: int = 0  # includes thinking
+
+    @property
+    def total_input(self) -> int:
+        return self.input + self.cache_write + self.cache_read
+
+
+@dataclass(frozen=True)
+class Prices:
+    """Dollars per million tokens."""
+
+    input: Decimal
+    output: Decimal
+    cache_write: Decimal
+    cache_read: Decimal
+
+    def cost(self, tokens: TokenCounts) -> Decimal:
+        return (
+            tokens.input * self.input
+            + tokens.cache_write * self.cache_write
+            + tokens.cache_read * self.cache_read
+            + tokens.output * self.output
+        ) / MILLION
+
+
+@dataclass(frozen=True)
+class StubSettings:
+    url: str
+
+
+@dataclass(frozen=True)
+class ClaudeSettings:
+    api_key: str = field(repr=False)  # so that printing the settings cannot leak it
+    model: str
+    prices: Prices
+    max_tokens: int = DEFAULT_MAX_TOKENS
+    effort: str = DEFAULT_EFFORT
+
+
+ModelSettings = StubSettings | ClaudeSettings
+
+
+def load_model_settings() -> ModelSettings | None:
+    """None when no model is set up (it's optional). Half-configured → crash at startup."""
+    provider = os.environ.get("MODEL_PROVIDER") or "stub"
+    if provider == "stub":
+        url = os.environ.get("MODEL_URL")
+        return StubSettings(url) if url else None
+    if provider == "claude":
+        effort = os.environ.get("MODEL_EFFORT") or DEFAULT_EFFORT
+        if effort not in EFFORTS:
+            raise RuntimeError(f"MODEL_EFFORT must be one of: {', '.join(EFFORTS)}.")
+        return ClaudeSettings(
+            api_key=_required("ANTHROPIC_API_KEY"),
+            model=_required("MODEL_NAME"),
+            prices=Prices(
+                input=_price("MODEL_PRICE_INPUT"),
+                output=_price("MODEL_PRICE_OUTPUT"),
+                cache_write=_price("MODEL_PRICE_CACHE_WRITE"),
+                cache_read=_price("MODEL_PRICE_CACHE_READ"),
+            ),
+            max_tokens=_max_tokens(),
+            effort=effort,
+        )
+    raise RuntimeError("MODEL_PROVIDER must be stub or claude.")
+
+
+def _required(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise RuntimeError(f"MODEL_PROVIDER=claude needs {name}.")
+    return value
+
+
+def _price(name: str) -> Decimal:
+    try:
+        price = Decimal(_required(name))
+    except InvalidOperation:
+        price = Decimal(-1)
+    if not price.is_finite() or price < 0:
+        raise RuntimeError(f"{name} must be dollars per million tokens, such as 0.10.")
+    return price
+
+
+def _max_tokens() -> int:
+    raw = os.environ.get("MODEL_MAX_TOKENS") or str(DEFAULT_MAX_TOKENS)
+    if not raw.isdecimal() or int(raw) < 1:
+        raise RuntimeError("MODEL_MAX_TOKENS must be a whole number above 0.")
+    return int(raw)

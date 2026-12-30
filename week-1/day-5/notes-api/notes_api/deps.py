@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from notes_api.cache import CachedNoteRepo
+from notes_api.claude_client import ClaudeModelClient
 from notes_api.db import make_engine, make_session_factory
 from notes_api.errors import APIError
 from notes_api.exports import export_dir
@@ -31,6 +32,12 @@ from notes_api.google import (
 )
 from notes_api.jobs import JobQueue
 from notes_api.model_client import TIMEOUT, ModelClient, StubModelClient
+from notes_api.model_settings import (
+    ClaudeSettings,
+    ModelSettings,
+    load_model_settings,
+)
+from notes_api.prompts import load_prompt
 from notes_api.rate_limit import RateLimiter, rate_limiter_from_env
 from notes_api.redis_client import make_redis
 from notes_api.redis_throttle import redis_auth_throttle
@@ -56,6 +63,7 @@ from notes_api.store_pg import (
 from notes_api.throttle import AuthThrottle
 
 MAX_BODY_BYTES = 4096
+ASSISTANT_PROMPT = "assistant_v1"
 
 Model = TypeVar("Model", bound=BaseModel)
 
@@ -279,24 +287,26 @@ def current_user_no_session(
 
 
 @cache  # one client (and connection pool) per process; main.py closes it at shutdown
-def _model_client_for(url: str) -> StubModelClient:
-    return StubModelClient(httpx.AsyncClient(base_url=url, timeout=TIMEOUT))
+def _model_client_for(settings: ModelSettings) -> StubModelClient | ClaudeModelClient:
+    if isinstance(settings, ClaudeSettings):
+        return ClaudeModelClient(settings, load_prompt(ASSISTANT_PROMPT))
+    return StubModelClient(httpx.AsyncClient(base_url=settings.url, timeout=TIMEOUT))
 
 
 def get_model_client() -> ModelClient:
-    """MODEL_URL is optional: without it the rest of the app works and the assistant says 503."""
-    url = os.environ.get("MODEL_URL")
-    if not url:
+    """A model is optional: without one the rest of the app works and the assistant says 503."""
+    settings = load_model_settings()
+    if settings is None:
         raise APIError(
             503, "assistant_unavailable", "The assistant is not set up here."
         )
-    return _model_client_for(url)
+    return _model_client_for(settings)
 
 
 async def close_model_client() -> None:
-    url = os.environ.get("MODEL_URL")
-    if url and _model_client_for.cache_info().currsize:
-        await _model_client_for(url).aclose()
+    settings = load_model_settings()
+    if settings and _model_client_for.cache_info().currsize:
+        await _model_client_for(settings).aclose()
         _model_client_for.cache_clear()
 
 

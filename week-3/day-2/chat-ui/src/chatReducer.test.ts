@@ -12,7 +12,7 @@ import { createSseParser } from "./sse";
 const sent: ChatAction = { type: "sent", userId: "u1", replyId: "r1", text: "Hello" };
 const event = (e: StreamEvent): ChatAction => ({ type: "event", replyId: "r1", event: e });
 const delta = (text: string) => event({ type: "text_delta", text });
-const end = event({ type: "message_end", input_tokens: 3, output_tokens: 2 });
+const end = event({ type: "message_end", input_tokens: 3, output_tokens: 2, stop_reason: "end_turn" });
 
 const run = (...actions: ChatAction[]) => actions.reduce(chatReducer, initialState);
 
@@ -36,6 +36,15 @@ test("a full reply: deltas are joined and usage is kept", () => {
     text: "Hello",
     status: "done",
     usage: { inputTokens: 3, outputTokens: 2 },
+  });
+});
+
+test.each(["max_tokens", "refusal", "other"] as const)("a reply that ended with %s says so", (reason) => {
+  const cut = event({ type: "message_end", input_tokens: 3, output_tokens: 2, stop_reason: reason });
+  expect(reply(run(sent, delta("Half"), cut))).toMatchObject({
+    text: "Half",
+    status: "done",
+    stopReason: reason,
   });
 });
 
@@ -98,7 +107,7 @@ test("bytes to chat message, one byte at a time", () => {
     { type: "message_start", message_id: "m1" },
     { type: "text_delta", text: "café " },
     { type: "text_delta", text: "नमस्ते" },
-    { type: "message_end", input_tokens: 1, output_tokens: 2 },
+    { type: "message_end", input_tokens: 1, output_tokens: 2, stop_reason: "end_turn" },
   ];
   const stream = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(": hb\n\n");
   const parser = createSseParser();

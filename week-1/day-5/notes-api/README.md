@@ -60,9 +60,24 @@ curl -s "http://127.0.0.1:8000/notes?tag=home" -H "Authorization: Bearer $TOKEN"
 Every `/notes` route needs the token: notes are private to their owner and the users they're shared with.
 
 ## The assistant
-`POST /assistant/chat` streams an answer from a model server. Set `MODEL_URL` to its address; without it
-the route answers 503 and everything else works. How to run it with the stub model and the chat page:
-`week-3/day-2/chat-ui/README.md`. The containers do not set `MODEL_URL` yet.
+`POST /assistant/chat` streams an answer from a model. Without one the route answers 503 and everything
+else works. How to run it with the stub model and the chat page: `week-3/day-2/chat-ui/README.md`. The
+containers do not set any of these variables yet.
+
+| Variable | Meaning |
+|---|---|
+| `MODEL_PROVIDER` | `stub` (the default) or `claude` |
+| `MODEL_URL` | stub: its address |
+| `ANTHROPIC_API_KEY` | claude: the key. Never commit it |
+| `MODEL_NAME` | claude: such as `claude-haiku-5-5` |
+| `MODEL_PRICE_INPUT`, `MODEL_PRICE_OUTPUT`, `MODEL_PRICE_CACHE_WRITE`, `MODEL_PRICE_CACHE_READ` | claude: dollars per million tokens, from the provider's price page |
+| `MODEL_MAX_TOKENS` | claude, optional: the most one reply may use, thinking included (4096) |
+| `MODEL_EFFORT` | claude, optional: `low` (the default) to `max`. More effort means more thinking, cost and waiting |
+
+With `claude`, a missing value stops the app at startup. Every request to Claude writes one `model_call`
+line: model, prompt version, tokens, cost, time to first text, and Claude's request id. After a call that
+broke off, `>=` marks a lower bound. To check a key by hand (this costs money):
+`python -m scripts.try_model "What is a token?"`
 
 Every call writes one `notes_api.usage` line with its outcome and token counts. A call that was stopped
 or failed has only an estimate, marked `~`.
@@ -210,7 +225,9 @@ Findings so far: `week-2/day-2/SECURITY_FINDINGS.md`.
 | `notes_api/rate_limit.py`, `token_bucket.lua` | the per-user request limit |
 | `notes_api/google.py` | sign in with Google: the PKCE authorization-code flow and every ID-token check; no FastAPI |
 | `notes_api/assistant.py` | relays one model reply to one browser: heartbeats, cancelling, usage |
-| `notes_api/model_client.py` | the `ModelClient` Protocol and the stub client: timeouts, retries before the first event only |
+| `notes_api/model_client.py` | the `ModelClient` Protocol, the stub client, and what all clients share: timeouts, retries before the first event only |
+| `notes_api/claude_client.py` | Claude: the request, its events translated to our contract, the cost of each call |
+| `notes_api/model_settings.py`, `prompts/` | which model and at what price; the prompts, one file per version |
 | `notes_api/stream_contract.py` | the events of a streamed answer (a copy of `week-3/day-2/stream_contract.py`) |
 | `notes_api/mailer.py` | sending email; for now `LogMailer` writes it to the `notes_api.mail` log |
 | `notes_api/main.py`, `schemas.py`, `errors.py` | the app and its 413/415 middleware, Pydantic models, the error shape |

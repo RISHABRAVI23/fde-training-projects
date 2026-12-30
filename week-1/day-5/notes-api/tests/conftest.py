@@ -43,6 +43,13 @@ from tests.helpers import (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_real_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings left in the terminal must never let a test make a call that costs money."""
+    for name in ("MODEL_PROVIDER", "MODEL_URL", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture(scope="session")
 def engine() -> Iterator[Engine]:
     """One engine (and connection pool) for the whole test run, pointed at notes_test."""

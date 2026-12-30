@@ -24,6 +24,7 @@ from stream_contract import (
             code="rate_limited", message="Busy", retryable=True, retry_after_seconds=2
         ),
         MessageEnd(input_tokens=12, output_tokens=30),
+        MessageEnd(input_tokens=12, output_tokens=30, stop_reason="max_tokens"),
     ],
 )
 def test_event_survives_the_trip_as_json(event):
@@ -47,6 +48,12 @@ def test_malformed_tool_arguments_can_still_be_carried():
         {"type": "text_delta"},  # missing field
         {"type": "tool_call", "name": "x", "arguments": {"a": 1}},  # not text
         {"type": "message_end", "input_tokens": -1, "output_tokens": 0},
+        {
+            "type": "message_end",
+            "input_tokens": 1,
+            "output_tokens": 0,
+            "stop_reason": "tired",
+        },
         {"type": "error", "code": "oops", "message": "x", "retryable": False},
     ],
 )

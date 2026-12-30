@@ -1,7 +1,8 @@
 """Calling the model: a slow, metered, unreliable API somewhere else on the network.
 
 ModelClient is the Protocol the rest of the app sees. StubModelClient talks to the stub server
-(week-3/day-2/stub_model_server.py). In Week 4 a real provider becomes a second implementation.
+(week-3/day-2/stub_model_server.py); claude_client.py talks to Claude. Both use the functions at
+the bottom of this file, so the rules below hold for every provider.
 
 Rules:
 - Retry only while NOTHING has been received. After that a retry would repeat text on screen.
@@ -14,11 +15,14 @@ No web framework or storage imports here.
 """
 
 import asyncio
+import codecs
+import json
 import logging
 import random
-from collections.abc import AsyncGenerator, Awaitable, Callable
+import re
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 from pydantic import ValidationError
@@ -33,6 +37,9 @@ ErrorCode = Literal["rate_limited", "timeout", "upstream_error", "internal"]
 ATTEMPTS = 3
 MAX_WAIT_SECONDS = 10.0  # longest Retry-After we sit through on the user's behalf
 MAX_CONCURRENT_CALLS = 20  # per process
+Sleep = Callable[[float], Awaitable[None]]
+ReadEvents = Callable[[httpx.Response], AsyncGenerator[StreamEvent]]
+
 TIMEOUT = httpx.Timeout(
     connect=3.0,
     write=5.0,
@@ -67,11 +74,146 @@ class ModelClient(Protocol):
         ...
 
 
-class _TryAgain(Exception):
+class StubModelClient:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        max_concurrent: int = MAX_CONCURRENT_CALLS,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        self._http = http
+        self._slots = asyncio.Semaphore(max_concurrent)
+        self._sleep = sleep
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def stream(self, message: str) -> AsyncGenerator[StreamEvent]:
+        def attempt() -> AsyncGenerator[StreamEvent]:
+            return one_attempt(
+                self._http,
+                "/v1/chat",
+                body={"message": message},
+                headers={request_id.HEADER: request_id.current()},
+                read_events=_stub_events,
+            )
+
+        async with self._slots, aclosing(with_retries(attempt, self._sleep)) as events:
+            async for event in events:
+                yield event
+
+
+async def _stub_events(response: httpx.Response) -> AsyncGenerator[StreamEvent]:
+    """The stub already speaks our contract, so its events only need checking."""
+    async with aclosing(sse_data(response)) as items:
+        async for data in items:
+            yield stream_event_adapter.validate_json(data)
+
+
+# ---------- shared by every provider ----------
+
+
+class TryAgain(Exception):
     """Failed before anything arrived, in a way that may pass."""
 
     def __init__(self, error: ModelError) -> None:
         self.error = error
+
+
+def unavailable() -> ModelError:
+    return ModelError(
+        "upstream_error", "The assistant is not available right now.", retryable=True
+    )
+
+
+def broken_reply() -> ModelError:
+    return ModelError(
+        "upstream_error", "The assistant's reply was interrupted.", retryable=True
+    )
+
+
+async def with_retries(
+    attempt: Callable[[], AsyncGenerator[StreamEvent]], sleep: Sleep
+) -> AsyncGenerator[StreamEvent]:
+    for number in range(1, ATTEMPTS + 1):
+        try:
+            async with aclosing(attempt()) as events:
+                async for event in events:
+                    yield event
+            return
+        except TryAgain as again:
+            error = again.error
+            wait = error.retry_after
+            if wait is None:
+                wait = _backoff(number)
+            if number == ATTEMPTS or wait > MAX_WAIT_SECONDS:
+                log.warning("giving up after attempt %d: %s", number, error.code)
+                raise error from None
+            log.info("attempt %d failed (%s), next in %.1fs", number, error.code, wait)
+            await sleep(wait)
+
+
+async def one_attempt(
+    http: httpx.AsyncClient,
+    path: str,
+    *,
+    body: Mapping[str, Any],
+    headers: Mapping[str, str],
+    read_events: ReadEvents,
+    on_response: Callable[[httpx.Response], None] = lambda _response: None,
+) -> AsyncGenerator[StreamEvent]:
+    """One request. Raises TryAgain if it may be repeated, ModelError if it may not."""
+    received = False
+    try:
+        async with http.stream("POST", path, json=body, headers=headers) as response:
+            on_response(
+                response
+            )  # before the check: a refused call has a request id too
+            await _check_status(response)
+            async with aclosing(read_events(response)) as events:
+                async for event in events:
+                    received = True
+                    yield event
+                    if event.type in {"message_end", "error"}:
+                        return
+    except httpx.ReadTimeout:
+        raise ModelError(
+            "timeout", "The assistant took too long to answer.", retryable=True
+        ) from None
+    except httpx.TransportError as error:  # could not connect, or the line dropped
+        # The type only: some of these messages quote the headers, and one holds the API key.
+        log.warning("connection to the model failed: %s", type(error).__name__)
+        if received:
+            raise broken_reply() from None
+        raise TryAgain(unavailable()) from None
+    except ValidationError as error:
+        # Which rule broke, never the content: the content is the user's conversation.
+        log.error("the model sent an invalid event: %s", error.errors()[0]["type"])
+        raise broken_reply() from None
+
+    log.warning("the model closed the stream without an ending")
+    raise broken_reply()
+
+
+async def sse_data(response: httpx.Response) -> AsyncGenerator[str]:
+    """The data of each Server-Sent Event. Chunks may be cut anywhere, even inside a character.
+
+    Not response.aiter_lines(): it also splits at characters such as U+2028, which are allowed
+    inside JSON text, and would cut an event in half.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    buffer = ""
+    data: list[str] = []
+    async for chunk in response.aiter_bytes():
+        *lines, buffer = (buffer + decoder.decode(chunk)).split("\n")
+        for raw_line in lines:
+            line = raw_line.removesuffix("\r")
+            if line.startswith("data:"):
+                data.append(line[5:].removeprefix(" "))
+            elif line == "" and data:
+                yield "\n".join(data)
+                data = []
 
 
 def _backoff(attempt: int) -> float:
@@ -85,101 +227,12 @@ def _retry_after(response: httpx.Response) -> float | None:
     return float(value) if value.isdigit() else None
 
 
-def _unavailable() -> ModelError:
-    return ModelError(
-        "upstream_error", "The assistant is not available right now.", retryable=True
-    )
-
-
-def _broken_reply() -> ModelError:
-    return ModelError(
-        "upstream_error", "The assistant's reply was interrupted.", retryable=True
-    )
-
-
-class StubModelClient:
-    def __init__(
-        self,
-        http: httpx.AsyncClient,
-        *,
-        max_concurrent: int = MAX_CONCURRENT_CALLS,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ) -> None:
-        self._http = http
-        self._slots = asyncio.Semaphore(max_concurrent)
-        self._sleep = sleep
-
-    async def aclose(self) -> None:
-        await self._http.aclose()
-
-    async def stream(self, message: str) -> AsyncGenerator[StreamEvent]:
-        async with self._slots:
-            for attempt in range(1, ATTEMPTS + 1):
-                try:
-                    async with aclosing(self._one_call(message)) as events:
-                        async for event in events:
-                            yield event
-                    return
-                except _TryAgain as again:
-                    error = again.error
-                    wait = error.retry_after
-                    if wait is None:
-                        wait = _backoff(attempt)
-                    if attempt == ATTEMPTS or wait > MAX_WAIT_SECONDS:
-                        log.warning(
-                            "giving up after attempt %d: %s", attempt, error.code
-                        )
-                        raise error from None
-                    log.info(
-                        "attempt %d failed (%s), next in %.1fs",
-                        attempt,
-                        error.code,
-                        wait,
-                    )
-                    await self._sleep(wait)
-
-    async def _one_call(self, message: str) -> AsyncGenerator[StreamEvent]:
-        received = False
-        try:
-            async with self._http.stream(
-                "POST",
-                "/v1/chat",
-                json={"message": message},
-                headers={request_id.HEADER: request_id.current()},
-            ) as response:
-                _check_status(response)
-                async with aclosing(_events(response)) as events:
-                    async for event in events:
-                        received = True
-                        yield event
-                        if event.type in {"message_end", "error"}:
-                            return
-        except httpx.ReadTimeout:
-            raise ModelError(
-                "timeout", "The assistant took too long to answer.", retryable=True
-            ) from None
-        except httpx.TransportError as error:  # could not connect, or the line dropped
-            log.warning("connection to the model failed: %r", error)
-            if received:
-                raise _broken_reply() from None
-            raise _TryAgain(_unavailable()) from None
-        except ValidationError as error:
-            # Which rule broke, never the content: the content is the user's conversation.
-            log.error(
-                "the model broke the stream contract: %s", error.errors()[0]["type"]
-            )
-            raise _broken_reply() from None
-
-        log.warning("the model closed the stream without an ending")
-        raise _broken_reply()
-
-
-def _check_status(response: httpx.Response) -> None:
+async def _check_status(response: httpx.Response) -> None:
     status = response.status_code
     if status == 200:
         return
     if status == 429:
-        raise _TryAgain(
+        raise TryAgain(
             ModelError(
                 "rate_limited",
                 "The assistant is busy.",
@@ -188,17 +241,16 @@ def _check_status(response: httpx.Response) -> None:
             )
         )
     if status >= 500:
-        raise _TryAgain(_unavailable())
-    log.error("the model refused our request: HTTP %d", status)
+        raise TryAgain(unavailable())
+    kind = _error_type(await response.aread())
+    log.error("the model refused our request: HTTP %d %s", status, kind)
     raise ModelError("internal", "The assistant could not be asked.", retryable=False)
 
 
-async def _events(response: httpx.Response) -> AsyncGenerator[StreamEvent]:
-    """Server-Sent Events to checked contract events. aiter_lines handles split chunks."""
-    data: list[str] = []
-    async for line in response.aiter_lines():
-        if line.startswith("data:"):
-            data.append(line[5:].removeprefix(" "))
-        elif line == "" and data:
-            yield stream_event_adapter.validate_json("\n".join(data))
-            data = []
+def _error_type(body: bytes) -> str:
+    """Such as "authentication_error". Never the message beside it: that may quote the request."""
+    try:
+        kind = json.loads(body)["error"]["type"]
+    except (ValueError, KeyError, TypeError):
+        return "(no error type)"
+    return kind if re.fullmatch(r"[a-z_]{1,60}", str(kind)) else "(odd error type)"

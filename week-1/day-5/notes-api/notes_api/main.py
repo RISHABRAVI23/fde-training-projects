@@ -41,6 +41,7 @@ from notes_api.errors import (
 )
 from notes_api.exports import export_dir
 from notes_api.google import load_google_settings
+from notes_api.model_settings import load_model_settings
 from notes_api.redis_client import redis_url
 from notes_api.retry import RetriesExhaustedError
 from notes_api.routers import assistant, auth, exports, health, notes
@@ -66,6 +67,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     redis_url()
     export_dir()  # also creates the folder, so a bad path fails now, not on someone's download
     load_google_settings()  # optional, but half a configuration is an error
+    load_model_settings()  # the same
     yield
     await close_model_client()
 

@@ -115,6 +115,13 @@ function Chat({ token, onSignOut }: { token: string; onSignOut: () => void }) {
   );
 }
 
+// The stream ended normally, but the answer is not a complete one.
+const STOP_NOTICES = {
+  max_tokens: "This answer was cut off because it reached the length limit.",
+  refusal: "The assistant declined to answer this.",
+  other: "This answer may be incomplete.",
+};
+
 type ReplyProps = {
   reply: AssistantMessage;
   onRetry: (() => void) | null;
@@ -122,7 +129,7 @@ type ReplyProps = {
 };
 
 function Reply({ reply, onRetry, onSignOut }: ReplyProps) {
-  const { failure, usage } = reply;
+  const { failure, usage, stopReason } = reply;
   return (
     <article className="reply" data-status={reply.status}>
       {reply.status === "waiting" && <p className="note">Thinking…</p>}
@@ -135,6 +142,9 @@ function Reply({ reply, onRetry, onSignOut }: ReplyProps) {
       ))}
       <SafeMarkdown text={reply.text} />
       {reply.status === "stopped" && <p className="note">Stopped. This answer is incomplete.</p>}
+      {stopReason && stopReason !== "end_turn" && (
+        <p className="note">{STOP_NOTICES[stopReason]}</p>
+      )}
       {failure && (
         <div className="failure" role="alert">
           <p>
