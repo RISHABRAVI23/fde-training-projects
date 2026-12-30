@@ -12,6 +12,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import aclosing
 
+import httpx
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -164,9 +165,16 @@ async def ask(client: ModelClient, prompt: str) -> str:
 class ModelTagger:
     """Tags one note. Plain synchronous code outside, because the worker runs jobs in threads."""
 
-    def __init__(self, settings: ModelSettings, prompt: Prompt) -> None:
+    def __init__(
+        self,
+        settings: ModelSettings,
+        prompt: Prompt,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,  # tests pass a fake one
+    ) -> None:
         self._settings = settings
         self._prompt = prompt
+        self._transport = transport
         self.model = settings.model if isinstance(settings, ClaudeSettings) else "stub"
         self.prompt_version = prompt.version
 
@@ -175,7 +183,9 @@ class ModelTagger:
 
     async def _tag(self, title: str, body: str, allowed: Sequence[str]) -> NoteTags:
         # A new client per job: its connections belong to the event loop asyncio.run() just made.
-        client = make_model_client(self._settings, self._prompt)
+        client = make_model_client(
+            self._settings, self._prompt, transport=self._transport
+        )
         try:
             async with asyncio.timeout(MAX_SECONDS):
                 return await get_tags(

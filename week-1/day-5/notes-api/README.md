@@ -200,6 +200,22 @@ Needs Postgres and Redis running. Tests empty Redis database 15 (`TEST_REDIS_URL
  Tests use the **`notes_test`** database (override with `TEST_DATABASE_URL`)
 and empty every table before each test; they never touch `notes`.
 
+A test that tries to reach another computer fails (`blocked_hosts` in `tests/conftest.py`).
+
+### Recorded Claude replies
+`tests/test_recordings.py` replays real replies saved in `tests/fixtures/claude/`: free and offline. A test
+whose reply is not recorded yet is **skipped**, with the command that records it.
+```
+python -m scripts.record_model bad_key       # free, needs no key
+python -m scripts.record_model               # all cases: needs ANTHROPIC_API_KEY, asks before it spends
+```
+- After changing a prompt, the model or the token limit, the replay fails with "record it again". That is meant:
+  an old answer proves nothing about a new question.
+- Only an allowed list of fields is saved: no key, ids, headers or request text. The reply's own text is
+  saved, so **record invented notes only** (they are in `tests/recordings.py`), and read a file before
+  committing it.
+- A replay tests our code, not the model: it cannot notice that Claude now answers differently.
+
 ## Secret scanning
 - **Before each commit:** the gitleaks pre-commit hook blocks a commit that contains a secret.
 - **On every pull request:** the CI `secrets` job scans the repo's **full** git history.

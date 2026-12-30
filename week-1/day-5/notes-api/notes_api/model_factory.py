@@ -9,9 +9,14 @@ from notes_api.prompts import Prompt
 
 
 def make_model_client(
-    settings: ModelSettings, prompt: Prompt
+    settings: ModelSettings,
+    prompt: Prompt,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,  # tests pass a fake one
 ) -> StubModelClient | ClaudeModelClient:
     if isinstance(settings, ClaudeSettings):
-        return ClaudeModelClient(settings, prompt)
+        return ClaudeModelClient(settings, prompt, transport=transport)
     # The stub answers with fixed text, so it has no use for a prompt.
-    return StubModelClient(httpx.AsyncClient(base_url=settings.url, timeout=TIMEOUT))
+    return StubModelClient(
+        httpx.AsyncClient(base_url=settings.url, timeout=TIMEOUT, transport=transport)
+    )
